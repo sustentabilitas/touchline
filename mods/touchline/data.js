@@ -99,11 +99,12 @@ export function loadConfig() {
       return {
         team: parsed.team || "Arsenal",
         useDefaultFeeds: parsed.useDefaultFeeds ?? true,
+        alertsEnabled: parsed.alertsEnabled ?? true,
         customFeeds: Array.isArray(parsed.customFeeds) ? parsed.customFeeds : [],
       };
     }
   } catch {}
-  return { team: "Arsenal", useDefaultFeeds: true, customFeeds: [] };
+  return { team: "Arsenal", useDefaultFeeds: true, alertsEnabled: true, customFeeds: [] };
 }
 
 export function saveConfig(cfg) {

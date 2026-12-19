@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { parseFeedXml, mergeAndSortArticles, relativeAge } from "./rss.js";
 import { parseEspnStandings, findTeamIndex, contextRows } from "./data.js";
 import { parseLiveMatch, parseCompletedSchedule, parseLineups } from "./matchday.js";
+import { computeBadge, diffAlerts } from "./alerts.js";
 
 test("parses RSS 2.0 and Atom feeds with CDATA, HTML stripping, team filtering, and deduplication", () => {
   const rss = `<rss><channel>
@@ -138,4 +139,66 @@ test("parses live match, recent form, and match lineups", () => {
   assert.equal(lineups.teams[0].formation, "4-3-3");
   assert.equal(lineups.teams[0].starters.length, 1);
   assert.equal(lineups.teams[0].substitutes.length, 1);
+});
+
+test("diffs kick-off, goal, full-time, breaking news alerts and dock badge", () => {
+  const readIds = new Set();
+  const live1 = {
+    eventId: "401",
+    competition: "PL",
+    clock: "1'",
+    homeTeam: "Arsenal",
+    awayTeam: "Man Utd",
+    homeScore: 0,
+    awayScore: 0,
+    events: [],
+  };
+  const live2 = {
+    ...live1,
+    clock: "23'",
+    homeScore: 1,
+    events: [{ minute: "23'", player: "B. Saka", isRedCard: false }],
+  };
+
+  // Kick-off
+  const ko = diffAlerts(
+    { matchday: { live: null }, articleIds: new Set(["a1"]) },
+    { matchday: { live: live1 }, articles: [{ id: "a1", title: "Old" }] },
+    readIds,
+    "Arsenal"
+  );
+  assert.equal(ko.notifications.length, 1);
+  assert.match(ko.notifications[0].title, /Kick-off/);
+  assert.equal(ko.sound, "done");
+  assert.equal(ko.badge, "0-0");
+
+  // Goal + breaking news
+  const goal = diffAlerts(
+    { matchday: { live: live1 }, articleIds: new Set(["a1"]) },
+    { matchday: { live: live2 }, articles: [{ id: "a2", title: "Saka strikes" }, { id: "a1", title: "Old" }] },
+    readIds,
+    "Arsenal"
+  );
+  assert.equal(goal.notifications.length, 2);
+  assert.match(goal.notifications[0].title, /GOAL!/);
+  assert.match(goal.notifications[1].title, /Arsenal News/);
+  assert.equal(goal.badge, "1-0");
+
+  // Full-time
+  const ft = diffAlerts(
+    { matchday: { live: live2 }, articleIds: new Set(["a1", "a2"]) },
+    {
+      matchday: {
+        live: null,
+        recentForm: [{ eventId: "401", opponent: "Man Utd", teamScore: 1, opponentScore: 0, result: "W" }],
+      },
+      articles: [{ id: "a1", title: "Old" }],
+    },
+    new Set(["a1"]),
+    "Arsenal"
+  );
+  assert.equal(ft.notifications.length, 1);
+  assert.match(ft.notifications[0].title, /Full Time/);
+  assert.equal(ft.badge, null);
+  assert.equal(computeBadge(null, [{ id: "u1" }, { id: "u2" }], new Set(["u1"])), "1");
 });

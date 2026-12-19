@@ -1,6 +1,17 @@
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
-import { theme, exec, checking, appHome, window as appWindow, props, closeOverlay } from "herdr";
+import {
+  theme,
+  exec,
+  checking,
+  appHome,
+  notify,
+  playSound,
+  setBadge,
+  window as appWindow,
+  props,
+  closeOverlay,
+} from "herdr";
 import * as fs from "fs/promises";
 import {
   loadConfig,
@@ -15,6 +26,7 @@ import {
 } from "./data.js";
 import { relativeAge } from "./rss.js";
 import { formatCountdown, formatKickoff } from "./matchday.js";
+import { computeBadge, diffAlerts } from "./alerts.js";
 
 function truncate(str, max = 64) {
   const s = String(str ?? "");
@@ -77,11 +89,14 @@ export default class Touchline extends View {
     this.inputValue = "";
     this.inputFocused = false;
     this.logoRelPath = null;
+    this.lastBadge = undefined;
+    this.seenArticleIds = new Set((this.cache?.articles ?? []).map((a) => a.id));
     this.scroll = ScrollHandle.new();
     this.handle = cx.focus_handle();
 
     if (checking()) return;
 
+    this.syncBadge();
     this.refresh(cx);
     cx.timer.every(300_000, (c) => {
       if (appWindow()?.visible === false) return;
@@ -98,6 +113,10 @@ export default class Touchline extends View {
     this.refreshing = true;
     cx.notify();
     try {
+      const prev = {
+        matchday: this.cache?.matchday ?? null,
+        articleIds: new Set(this.seenArticleIds),
+      };
       const res = await fetchAllData(this.config, this.cache.pl, this.cache.ucl);
       this.cache = {
         pl: res.pl,
@@ -108,6 +127,33 @@ export default class Touchline extends View {
       };
       this.warnings = res.warnings ?? [];
       saveCache(this.cache);
+
+      if (!checking() && this.config.alertsEnabled !== false) {
+        const { notifications, sound, badge } = diffAlerts(
+          prev,
+          { matchday: res.matchday, articles: res.articles },
+          this.readIds,
+          this.config.team
+        );
+        for (const n of notifications) {
+          try {
+            notify(n);
+          } catch {}
+        }
+        if (sound) {
+          try {
+            playSound(sound);
+          } catch {}
+        }
+        this.applyBadge(badge);
+      } else {
+        this.applyBadge(null);
+      }
+
+      for (const a of res.articles ?? []) {
+        this.seenArticleIds.add(a.id);
+      }
+
       if (res.teamId && res.logoUrl) {
         this.ensureLogoCached(res.teamId, res.logoUrl, cx);
       }
@@ -117,6 +163,31 @@ export default class Touchline extends View {
       this.refreshing = false;
       cx.notify();
     }
+  }
+
+  applyBadge(nextBadge) {
+    if (checking()) return;
+    const val = nextBadge ?? null;
+    if (this.lastBadge === val) return;
+    this.lastBadge = val;
+    try {
+      setBadge(val);
+    } catch {}
+  }
+
+  syncBadge() {
+    if (this.config.alertsEnabled === false) {
+      this.applyBadge(null);
+      return;
+    }
+    this.applyBadge(computeBadge(this.cache?.matchday, this.cache?.articles, this.readIds));
+  }
+
+  toggleAlerts(cx) {
+    this.config = { ...this.config, alertsEnabled: this.config.alertsEnabled === false };
+    saveConfig(this.config);
+    this.syncBadge();
+    cx.notify();
   }
 
   ensureLogoCached(teamId, logoUrl, cx) {
@@ -233,6 +304,7 @@ export default class Touchline extends View {
       this.readIds.add(id);
     }
     saveReadIds(this.readIds);
+    this.syncBadge();
     cx.notify();
   }
 
@@ -240,6 +312,7 @@ export default class Touchline extends View {
     if (!this.readIds.has(id)) {
       this.readIds.add(id);
       saveReadIds(this.readIds);
+      this.syncBadge();
       cx.notify();
     }
   }
@@ -250,6 +323,7 @@ export default class Touchline extends View {
       this.readIds.add(a.id);
     }
     saveReadIds(this.readIds);
+    this.syncBadge();
     cx.notify();
   }
 
@@ -352,6 +426,14 @@ export default class Touchline extends View {
           .text_size(11)
           .text_color(t.dim)
           .child(syncText)
+      )
+      .child(
+        this.renderButton(
+          "tl-alerts-toggle",
+          this.config.alertsEnabled === false ? "Alerts: Off" : "Alerts: On",
+          t,
+          (_e, cx) => this.toggleAlerts(cx)
+        )
       )
       .child(
         this.renderButton("tl-add-feed", "+ Feed", t, (_e, cx) =>
