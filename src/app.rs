@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 use tap::{Pipe, Tap};
 
 use crate::config::Config;
+use crate::matchday::MatchdayInfo;
 use crate::news::NewsArticle;
 use crate::standings::{Competition, CompetitionTable};
 use crate::state::AppStateCache;
@@ -44,6 +45,7 @@ const FALLBACK_TEAMS: &[&str] = &[
 pub enum ViewMode {
     Dashboard,
     FullTable(Competition),
+    Lineups,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +63,7 @@ pub struct App {
     pub config: Config,
     pub premier_league: Option<CompetitionTable>,
     pub champions_league: Option<CompetitionTable>,
+    pub matchday: Option<MatchdayInfo>,
     pub articles: Vec<NewsArticle>,
     pub read_ids: HashSet<String>,
     pub last_updated_unix: Option<i64>,
@@ -80,6 +83,7 @@ impl App {
             config,
             premier_league: cache.premier_league,
             champions_league: cache.champions_league,
+            matchday: cache.matchday,
             articles: cache.articles,
             read_ids: cache.read_article_ids,
             last_updated_unix: cache.last_updated_unix,
@@ -98,6 +102,7 @@ impl App {
         AppStateCache {
             premier_league: self.premier_league.clone(),
             champions_league: self.champions_league.clone(),
+            matchday: self.matchday.clone(),
             articles: self.articles.clone(),
             last_updated_unix: self.last_updated_unix,
             read_article_ids: self.read_ids.clone(),
@@ -123,8 +128,21 @@ impl App {
         match self.view {
             ViewMode::FullTable(Competition::PremierLeague) => self.premier_league.as_ref(),
             ViewMode::FullTable(Competition::ChampionsLeague) => self.champions_league.as_ref(),
-            ViewMode::Dashboard => None,
+            ViewMode::Dashboard | ViewMode::Lineups => None,
         }
+    }
+
+    pub fn resolved_team_id(&self) -> String {
+        [&self.premier_league, &self.champions_league]
+            .into_iter()
+            .flatten()
+            .find_map(|table| {
+                table
+                    .find_team(&self.config.team)
+                    .map(|row| row.team_id.clone())
+                    .filter(|id| !id.is_empty())
+            })
+            .unwrap_or_default()
     }
 
     pub fn team_terms(&self) -> Vec<String> {
@@ -194,6 +212,7 @@ impl App {
                     self.table_selected = (self.table_selected + 1).min(len - 1);
                 }
             }
+            ViewMode::Lineups => {}
         }
     }
 
@@ -210,6 +229,7 @@ impl App {
             ViewMode::FullTable(_) => {
                 self.table_selected = self.table_selected.saturating_sub(1);
             }
+            ViewMode::Lineups => {}
         }
     }
 
@@ -311,6 +331,7 @@ mod tests {
 
     fn sample_row(rank: u32, name: &str, short_name: &str, abbr: &str) -> TeamRow {
         TeamRow {
+            team_id: rank.to_string(),
             rank,
             name: name.to_string(),
             short_name: short_name.to_string(),

@@ -20,6 +20,7 @@ use tokio::time::{interval_at, Instant, MissedTickBehavior};
 
 use touchline::app::{App, AppAction, ViewMode};
 use touchline::config::{load_config, save_config, AppPaths, Config};
+use touchline::matchday::{fetch_matchday, format_countdown, MatchdayInfo};
 use touchline::news::{effective_feeds, fetch_feed, merge_and_sort_articles, NewsArticle};
 use touchline::standings::{fetch_standings, Competition, CompetitionTable};
 use touchline::state::{load_state, save_state};
@@ -47,6 +48,7 @@ enum Commands {
 enum BgEvent {
     Standings(Competition, std::result::Result<CompetitionTable, String>),
     News(Vec<NewsArticle>, Vec<String>),
+    Matchday(Box<MatchdayInfo>),
 }
 
 struct BgMessage {
@@ -126,7 +128,18 @@ async fn run_status() -> Result<()> {
         cache.champions_league = Some(table);
         updated = true;
     }
-    if updated {
+    let team_id = [&cache.premier_league, &cache.champions_league]
+        .into_iter()
+        .flatten()
+        .find_map(|t| {
+            t.find_team(&config.team)
+                .map(|r| r.team_id.clone())
+                .filter(|id| !id.is_empty())
+        })
+        .unwrap_or_default();
+    let matchday = fetch_matchday(&client, &team_id, &config.team).await;
+    cache.matchday = Some(matchday.clone());
+    if updated || !team_id.is_empty() {
         cache.last_updated_unix = Some(Utc::now().timestamp());
         save_state(&paths.state_file(), &cache)?;
     }
@@ -139,17 +152,57 @@ async fn run_status() -> Result<()> {
         .filter(|a| !cache.read_article_ids.contains(&a.id))
         .count();
 
+    let match_str = if let Some(ref live) = matchday.live {
+        format!(
+            " | LIVE {} {} {}-{} {}",
+            live.clock, live.home_team, live.home_score, live.away_score, live.away_team
+        )
+    } else if let Some(ref next) = matchday.next_fixture {
+        let cd = format_countdown(next.kickoff_unix, Utc::now().timestamp());
+        format!(" | Next: {} vs {} ({cd})", next.home_team, next.away_team)
+    } else {
+        String::new()
+    };
+    let form_str = if matchday.recent_form.is_empty() {
+        String::new()
+    } else {
+        let letters: String = matchday
+            .recent_form
+            .iter()
+            .map(|m| m.result.letter())
+            .collect::<Vec<_>>()
+            .join("");
+        format!(" | Form: {letters}")
+    };
+
     println!(
-        "{} | {} | {} | {} unread",
-        config.team, pl_str, ucl_str, unread
+        "{} | {} | {}{}{} | {} unread",
+        config.team, pl_str, ucl_str, match_str, form_str, unread
     );
 
     Ok(())
 }
 
+fn spawn_matchday(
+    client: reqwest::Client,
+    team_id: String,
+    team_name: String,
+    tx: mpsc::UnboundedSender<BgMessage>,
+    generation: u64,
+) {
+    tokio::spawn(async move {
+        let info = fetch_matchday(&client, &team_id, &team_name).await;
+        let _ = tx.send(BgMessage {
+            generation,
+            event: BgEvent::Matchday(Box::new(info)),
+        });
+    });
+}
+
 fn spawn_refresh(
     client: reqwest::Client,
     config: Config,
+    team_id: String,
     team_terms: Vec<String>,
     tx: mpsc::UnboundedSender<BgMessage>,
     generation: u64,
@@ -186,6 +239,8 @@ fn spawn_refresh(
 
     // 3. All configured RSS/Atom news feeds concurrently
     {
+        let client = client.clone();
+        let tx = tx.clone();
         let feeds = effective_feeds(&config);
         tokio::spawn(async move {
             let futs = feeds.iter().map(|feed| {
@@ -218,7 +273,10 @@ fn spawn_refresh(
         });
     }
 
-    3
+    // 4. Matchday (live score, next fixture, recent form, line-ups)
+    spawn_matchday(client, team_id, config.team, tx, generation);
+
+    4
 }
 
 fn open_url(url: &str) -> Result<()> {
@@ -310,6 +368,10 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Vec<AppAction> {
             app.open_full_table(Competition::ChampionsLeague);
             Vec::new()
         }
+        KeyCode::Char('3') => {
+            app.view = ViewMode::Lineups;
+            Vec::new()
+        }
         KeyCode::Char('j') | KeyCode::Down => {
             app.move_down();
             Vec::new()
@@ -388,11 +450,13 @@ async fn run_event_loop(
     let mut events = EventStream::new();
 
     let mut generation: u64 = 1;
+    let mut matchday_fetched_with_id = !app.resolved_team_id().is_empty();
     app.refreshing = true;
     app.warnings.clear();
     let mut pending_tasks = spawn_refresh(
         client.clone(),
         app.config.clone(),
+        app.resolved_team_id(),
         app.team_terms(),
         bg_tx.clone(),
         generation,
@@ -401,6 +465,10 @@ async fn run_event_loop(
     let refresh_period = Duration::from_secs(app.config.refresh_interval_secs.max(30));
     let mut refresh_timer = interval_at(Instant::now() + refresh_period, refresh_period);
     refresh_timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+    let live_period = Duration::from_secs(45);
+    let mut live_timer = interval_at(Instant::now() + live_period, live_period);
+    live_timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
     loop {
         terminal.draw(|frame| ui::draw(frame, app))?;
@@ -419,11 +487,13 @@ async fn run_event_loop(
                                 }
                                 AppAction::Refresh => {
                                     generation += 1;
+                                    matchday_fetched_with_id = !app.resolved_team_id().is_empty();
                                     app.refreshing = true;
                                     app.warnings.clear();
                                     pending_tasks = spawn_refresh(
                                         client.clone(),
                                         app.config.clone(),
+                                        app.resolved_team_id(),
                                         app.team_terms(),
                                         bg_tx.clone(),
                                         generation,
@@ -477,6 +547,20 @@ async fn run_event_loop(
                             Competition::PremierLeague => app.premier_league = Some(table),
                             Competition::ChampionsLeague => app.champions_league = Some(table),
                         }
+                        if !matchday_fetched_with_id {
+                            let resolved_id = app.resolved_team_id();
+                            if !resolved_id.is_empty() {
+                                matchday_fetched_with_id = true;
+                                pending_tasks += 1;
+                                spawn_matchday(
+                                    client.clone(),
+                                    resolved_id,
+                                    app.config.team.clone(),
+                                    bg_tx.clone(),
+                                    generation,
+                                );
+                            }
+                        }
                         app.last_updated_unix = Some(Utc::now().timestamp());
                         if let Err(err) = save_state(&paths.state_file(), &app.to_state_cache()) {
                             app.warnings.push(format!("state save failed: {err}"));
@@ -500,16 +584,37 @@ async fn run_event_loop(
                         }
                         app.warnings.extend(warnings);
                     }
+                    BgEvent::Matchday(info) => {
+                        app.matchday = Some(*info);
+                        app.last_updated_unix = Some(Utc::now().timestamp());
+                        if let Err(err) = save_state(&paths.state_file(), &app.to_state_cache()) {
+                            app.warnings.push(format!("state save failed: {err}"));
+                        }
+                    }
+                }
+            }
+            _ = live_timer.tick() => {
+                if !app.refreshing && app.matchday.as_ref().is_some_and(|m| m.is_live()) {
+                    let resolved_id = app.resolved_team_id();
+                    spawn_matchday(
+                        client.clone(),
+                        resolved_id,
+                        app.config.team.clone(),
+                        bg_tx.clone(),
+                        generation,
+                    );
                 }
             }
             _ = refresh_timer.tick() => {
                 if !app.refreshing {
                     generation += 1;
+                    matchday_fetched_with_id = !app.resolved_team_id().is_empty();
                     app.refreshing = true;
                     app.warnings.clear();
                     pending_tasks = spawn_refresh(
                         client.clone(),
                         app.config.clone(),
+                        app.resolved_team_id(),
                         app.team_terms(),
                         bg_tx.clone(),
                         generation,

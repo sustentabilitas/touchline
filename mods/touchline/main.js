@@ -13,6 +13,7 @@ import {
   contextRows,
 } from "./data.js";
 import { relativeAge } from "./rss.js";
+import { formatCountdown, formatKickoff } from "./matchday.js";
 
 function truncate(str, max = 64) {
   const s = String(str ?? "");
@@ -84,6 +85,10 @@ export default class Touchline extends View {
       if (appWindow()?.visible === false) return;
       this.refresh(c);
     });
+    cx.timer.every(45_000, (c) => {
+      if (appWindow()?.visible === false) return;
+      if (this.cache?.matchday?.live) this.refresh(c);
+    });
   }
 
   async refresh(cx) {
@@ -95,6 +100,7 @@ export default class Touchline extends View {
       this.cache = {
         pl: res.pl,
         ucl: res.ucl,
+        matchday: res.matchday,
         articles: res.articles,
         lastUpdated: res.lastUpdated,
       };
@@ -643,6 +649,222 @@ export default class Touchline extends View {
       .child(list);
   }
 
+  renderMatchdayBanner(t) {
+    const md = this.cache?.matchday;
+    const isLive = Boolean(md?.live);
+    let infoEl;
+
+    if (!md) {
+      infoEl = div()
+        .flex_1()
+        .min_w(0)
+        .text_size(11.5)
+        .text_color(t.dim)
+        .child("Loading matchday, fixtures & form...");
+    } else if (md.live) {
+      const live = md.live;
+      const notes = (live.events ?? [])
+        .slice(0, 4)
+        .map((e) => `${e.isRedCard ? "🟥" : "⚽"} ${e.player} ${e.minute}`)
+        .join(", ");
+      infoEl = h_flex()
+        .flex_1()
+        .min_w(0)
+        .gap(8)
+        .items_center()
+        .child(div().text_size(11.5).font_semibold().text_color(t.blocked).child(`● LIVE ${live.clock}`))
+        .child(
+          div()
+            .text_size(12)
+            .font_semibold()
+            .text_color(t.foreground)
+            .child(`${live.homeTeam} ${live.homeScore} – ${live.awayScore} ${live.awayTeam} [${live.competition}]`)
+        )
+        .when(Boolean(notes), (el) =>
+          el.child(div().flex_1().min_w(0).text_size(11).text_color(t.muted).child(truncate(notes, 48)))
+        );
+    } else if (md.nextFixture) {
+      const nf = md.nextFixture;
+      const cd = formatCountdown(nf.kickoffUnix);
+      const when = formatKickoff(nf.kickoffUnix);
+      infoEl = h_flex()
+        .flex_1()
+        .min_w(0)
+        .gap(6)
+        .items_center()
+        .child(div().text_size(11.5).font_semibold().text_color(t.accent).child("Next:"))
+        .child(
+          div()
+            .text_size(12)
+            .font_semibold()
+            .text_color(t.foreground)
+            .child(`${nf.homeTeam} vs ${nf.awayTeam}`)
+        )
+        .child(
+          div()
+            .text_size(11)
+            .text_color(t.dim)
+            .child(`· ${when} (${cd}) [${nf.competition}]`)
+        );
+    } else {
+      infoEl = div()
+        .flex_1()
+        .min_w(0)
+        .text_size(11.5)
+        .text_color(t.dim)
+        .child("No upcoming PL/UCL fixture found");
+    }
+
+    const form = md?.recentForm ?? [];
+    const formPill = (m, i) =>
+      div()
+        .id(`tl-form-${i}`)
+        .px(5)
+        .py(1)
+        .rounded(4)
+        .bg(t.raised)
+        .text_size(10.5)
+        .font_semibold()
+        .text_color(m.result === "W" ? t.done : m.result === "D" ? t.working : t.blocked)
+        .child(m.result);
+
+    return h_flex()
+      .w_full()
+      .px(10)
+      .py(7)
+      .gap(10)
+      .items_center()
+      .rounded(8)
+      .border_1()
+      .border_color(isLive ? t.blocked : t.border)
+      .bg(t.surface)
+      .child(infoEl)
+      .when(form.length > 0, (el) =>
+        el.child(
+          h_flex()
+            .gap(4)
+            .items_center()
+            .child(div().text_size(10.5).text_color(t.dim).child("Form:"))
+            .children(form.map(formPill))
+        )
+      )
+      .child(
+        this.renderButton("tl-lineups-btn", "Line-ups", t, (_e, cx) => {
+          this.view = "lineups";
+          cx.notify();
+        })
+      );
+  }
+
+  renderLineupsView(t) {
+    const lineups = this.cache?.matchday?.lineups;
+    const clubLower = (this.config.team ?? "").toLowerCase();
+
+    return v_flex()
+      .flex_1()
+      .min_h(0)
+      .w_full()
+      .p(12)
+      .gap(8)
+      .child(
+        h_flex()
+          .w_full()
+          .gap(10)
+          .items_center()
+          .child(
+            this.renderButton("tl-back-lineups", "← Back to Dashboard", t, (_e, cx) => {
+              this.view = "dashboard";
+              cx.notify();
+            })
+          )
+          .child(
+            div()
+              .flex_1()
+              .text_size(13)
+              .font_semibold()
+              .text_color(t.foreground)
+              .child(lineups ? `${lineups.label} · ${lineups.competition}` : "Match Line-ups")
+          )
+      )
+      .child(
+        !lineups
+          ? div()
+              .p(14)
+              .rounded(8)
+              .border_1()
+              .border_color(t.border)
+              .bg(t.surface)
+              .text_size(12)
+              .text_color(t.dim)
+              .child("No line-ups available yet. Check back ~60 minutes before kick-off.")
+          : h_flex()
+              .flex_1()
+              .min_h(0)
+              .w_full()
+              .gap(10)
+              .children(
+                (lineups.teams ?? []).slice(0, 2).map((team, idx) => {
+                  const isClub =
+                    team.teamName.toLowerCase().includes(clubLower) ||
+                    clubLower.includes(team.teamName.toLowerCase());
+                  const subs = (team.substitutes ?? [])
+                    .map((s) => `#${s.jersey} ${s.name}`)
+                    .join(" · ");
+                  return v_flex()
+                    .id(`tl-xi-${idx}`)
+                    .flex_1()
+                    .min_h(0)
+                    .p(10)
+                    .gap(4)
+                    .rounded(8)
+                    .border_1()
+                    .border_color(isClub ? t.accent : t.border)
+                    .bg(t.surface)
+                    .overflow_y_scrollbar()
+                    .child(
+                      h_flex()
+                        .w_full()
+                        .justify_between()
+                        .pb(4)
+                        .border_b_1()
+                        .border_color(t.border)
+                        .child(
+                          div()
+                            .text_size(12.5)
+                            .font_semibold()
+                            .text_color(isClub ? t.accent : t.foreground)
+                            .child(team.teamName)
+                        )
+                        .when(Boolean(team.formation), (el) =>
+                          el.child(div().text_size(11).text_color(t.dim).child(team.formation))
+                        )
+                    )
+                    .children(
+                      (team.starters ?? []).map((p, pi) =>
+                        h_flex()
+                          .id(`tl-xi-${idx}-${pi}`)
+                          .gap(8)
+                          .py(2)
+                          .text_size(11.5)
+                          .child(div().w(22).text_color(t.accent).font_semibold().child(p.jersey))
+                          .child(div().w(34).text_color(t.dim).child(p.position))
+                          .child(div().flex_1().min_w(0).text_color(t.foreground).child(p.name))
+                      )
+                    )
+                    .when(Boolean(subs), (el) =>
+                      el.child(
+                        v_flex()
+                          .pt(8)
+                          .gap(2)
+                          .child(div().text_size(10.5).font_semibold().text_color(t.dim).child("Substitutes"))
+                          .child(div().text_size(11).text_color(t.muted).child(subs))
+                      )
+                    );
+                })
+              )
+      );
+  }
+
   renderDashboard(t) {
     return v_flex()
       .flex_1()
@@ -650,6 +872,7 @@ export default class Touchline extends View {
       .w_full()
       .p(12)
       .gap(10)
+      .child(this.renderMatchdayBanner(t))
       .child(
         h_flex()
           .w_full()
@@ -848,6 +1071,8 @@ export default class Touchline extends View {
       root = root.child(
         this.renderFullTable("UCL", "Champions League Standings", this.cache?.ucl, t)
       );
+    } else if (this.view === "lineups") {
+      root = root.child(this.renderLineupsView(t));
     } else {
       root = root.child(this.renderDashboard(t));
     }

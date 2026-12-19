@@ -8,6 +8,7 @@ use ratatui::widgets::{
 use ratatui::Frame;
 
 use crate::app::{App, ViewMode};
+use crate::matchday::{format_countdown, format_local_kickoff, FormResult};
 use crate::news::relative_age;
 use crate::standings::{Competition, CompetitionTable};
 
@@ -48,6 +49,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
     match app.view {
         ViewMode::Dashboard => draw_dashboard(frame, app, chunks[1], now_unix),
         ViewMode::FullTable(comp) => draw_full_table(frame, app, comp, chunks[1]),
+        ViewMode::Lineups => draw_lineups(frame, app, chunks[1]),
     }
 
     draw_footer(frame, app, chunks[2]);
@@ -111,13 +113,19 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect, now_unix: i64) {
 fn draw_dashboard(frame: &mut Frame, app: &App, area: Rect, now_unix: i64) {
     let rows = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(11), Constraint::Min(8)])
+        .constraints([
+            Constraint::Length(3),
+            Constraint::Length(11),
+            Constraint::Min(8),
+        ])
         .split(area);
+
+    draw_matchday_banner(frame, app, rows[0], now_unix);
 
     let cards = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-        .split(rows[0]);
+        .split(rows[1]);
 
     draw_standings_card(
         frame,
@@ -134,7 +142,190 @@ fn draw_dashboard(frame: &mut Frame, app: &App, area: Rect, now_unix: i64) {
         cards[1],
     );
 
-    draw_news_panel(frame, app, rows[1], now_unix);
+    draw_news_panel(frame, app, rows[2], now_unix);
+}
+
+fn draw_matchday_banner(frame: &mut Frame, app: &App, area: Rect, now_unix: i64) {
+    let is_live = app.matchday.as_ref().is_some_and(|m| m.is_live());
+    let block = Block::default()
+        .title(if is_live {
+            " ● MATCHDAY LIVE [3] Line-ups "
+        } else {
+            " Matchday & Form [3] Line-ups "
+        })
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(if is_live { Color::Red } else { Color::DarkGray }));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let Some(md) = app.matchday.as_ref() else {
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                "Loading fixtures, live score & form...",
+                Style::default().fg(Color::DarkGray),
+            )),
+            inner,
+        );
+        return;
+    };
+
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    if let Some(ref live) = md.live {
+        let comp_tag = match live.competition {
+            Competition::PremierLeague => "PL",
+            Competition::ChampionsLeague => "UCL",
+        };
+        spans.push(Span::styled(
+            format!("● LIVE {} ", live.clock),
+            Style::default()
+                .fg(Color::Red)
+                .add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(
+            format!(
+                "{} {} – {} {} [{}]",
+                live.home_team, live.home_score, live.away_score, live.away_team, comp_tag
+            ),
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ));
+        if !live.events.is_empty() {
+            let notes: Vec<String> = live
+                .events
+                .iter()
+                .take(4)
+                .map(|e| {
+                    let icon = if e.is_red_card { "🟥" } else { "⚽" };
+                    format!("{icon} {} {}", e.player, e.minute)
+                })
+                .collect();
+            spans.push(Span::raw("  |  "));
+            spans.push(Span::styled(notes.join(", "), Style::default().fg(Color::White)));
+        }
+    } else if let Some(ref next) = md.next_fixture {
+        let comp_tag = match next.competition {
+            Competition::PremierLeague => "PL",
+            Competition::ChampionsLeague => "UCL",
+        };
+        let when = format_local_kickoff(next.kickoff_unix);
+        let countdown = format_countdown(next.kickoff_unix, now_unix);
+        spans.push(Span::styled("Next: ", Style::default().fg(Color::Cyan)));
+        spans.push(Span::styled(
+            format!("{} vs {}", next.home_team, next.away_team),
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(
+            format!(" · {when} ({countdown}) [{comp_tag}]"),
+            Style::default().fg(Color::Gray),
+        ));
+    } else {
+        spans.push(Span::styled(
+            "No upcoming PL/UCL fixture found",
+            Style::default().fg(Color::DarkGray),
+        ));
+    }
+
+    if !md.recent_form.is_empty() {
+        spans.push(Span::raw("  |  Form: "));
+        for m in &md.recent_form {
+            let color = match m.result {
+                FormResult::Win => Color::Green,
+                FormResult::Draw => Color::Yellow,
+                FormResult::Loss => Color::Red,
+            };
+            spans.push(Span::styled(
+                format!("{} ", m.result.letter()),
+                Style::default().fg(color).add_modifier(Modifier::BOLD),
+            ));
+        }
+    }
+
+    frame.render_widget(Paragraph::new(Line::from(spans)), inner);
+}
+
+fn draw_lineups(frame: &mut Frame, app: &App, area: Rect) {
+    let Some(lineups) = app.matchday.as_ref().and_then(|m| m.lineups.as_ref()) else {
+        let block = Block::default()
+            .title(" Line-ups ([Esc] Back) ")
+            .borders(Borders::ALL);
+        frame.render_widget(
+            Paragraph::new("No line-ups available yet. Check back ~60 minutes before kick-off.")
+                .style(Style::default().fg(Color::DarkGray))
+                .block(block),
+            area,
+        );
+        return;
+    };
+
+    let outer = Block::default()
+        .title(format!(
+            " {} · {} ([Esc] Back) ",
+            lineups.label,
+            lineups.competition.title()
+        ))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Cyan));
+    let inner = outer.inner(area);
+    frame.render_widget(outer, area);
+
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(inner);
+
+    let club_lower = app.config.team.to_lowercase();
+    for (idx, team) in lineups.teams.iter().take(2).enumerate() {
+        let is_club = team.team_name.to_lowercase().contains(&club_lower)
+            || club_lower.contains(&team.team_name.to_lowercase());
+        let title = if team.formation.is_empty() {
+            format!(" {} ", team.team_name)
+        } else {
+            format!(" {} ({}) ", team.team_name, team.formation)
+        };
+        let card = Block::default()
+            .title(title)
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(if is_club { Color::Yellow } else { Color::DarkGray }));
+        let card_inner = card.inner(cols[idx]);
+        frame.render_widget(card, cols[idx]);
+
+        let mut lines: Vec<Line<'static>> = vec![Line::from(Span::styled(
+            "Starting XI",
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ))];
+        for p in &team.starters {
+            lines.push(Line::from(vec![
+                Span::styled(format!("{:>2} ", p.jersey), Style::default().fg(Color::Yellow)),
+                Span::styled(format!("{:<4} ", p.position), Style::default().fg(Color::DarkGray)),
+                Span::raw(p.name.clone()),
+            ]));
+        }
+        if !team.substitutes.is_empty() {
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                "Substitutes",
+                Style::default()
+                    .fg(Color::DarkGray)
+                    .add_modifier(Modifier::BOLD),
+            )));
+            let subs_text = team
+                .substitutes
+                .iter()
+                .map(|s| format!("#{} {}", s.jersey, s.name))
+                .collect::<Vec<_>>()
+                .join(" · ");
+            lines.push(Line::from(Span::styled(
+                subs_text,
+                Style::default().fg(Color::Gray),
+            )));
+        }
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), card_inner);
+    }
 }
 
 fn draw_standings_card(
@@ -498,7 +689,7 @@ fn draw_full_table(frame: &mut Frame, app: &App, comp: Competition, area: Rect) 
 
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     let mut spans = vec![Span::styled(
-        "[1] PL  [2] UCL  [Enter] Open  [m] Read  [M] All Read  [t] Team  [r] Refresh  [q] Quit",
+        "[1] PL  [2] UCL  [3] Line-ups  [Enter] Open  [m] Read  [t] Team  [r] Refresh  [q] Quit",
         Style::default().fg(Color::DarkGray),
     )];
 
@@ -620,6 +811,7 @@ mod tests {
 
     fn sample_row(rank: u32, name: &str, short_name: &str, abbr: &str) -> TeamRow {
         TeamRow {
+            team_id: rank.to_string(),
             rank,
             name: name.to_string(),
             short_name: short_name.to_string(),
@@ -686,6 +878,7 @@ mod tests {
         let cache = AppStateCache {
             premier_league: Some(pl),
             champions_league: None,
+            matchday: None,
             articles: vec![NewsArticle {
                 id: "a1".to_string(),
                 title: "Ødegaard leads Arsenal to victory".to_string(),

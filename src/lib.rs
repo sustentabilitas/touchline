@@ -1,5 +1,6 @@
 pub mod app;
 pub mod config;
+pub mod matchday;
 pub mod news;
 pub mod standings;
 pub mod state;

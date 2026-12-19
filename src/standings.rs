@@ -31,6 +31,8 @@ impl Competition {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeamRow {
+    #[serde(default)]
+    pub team_id: String,
     pub rank: u32,
     pub name: String,
     pub short_name: String,
@@ -128,6 +130,8 @@ struct EspnEntry {
 
 #[derive(Debug, Deserialize)]
 struct EspnTeam {
+    #[serde(default)]
+    id: String,
     #[serde(rename = "displayName", default)]
     display_name: String,
     #[serde(rename = "shortDisplayName", default)]
@@ -180,6 +184,7 @@ fn entry_to_team_row(idx: usize, entry: EspnEntry) -> TeamRow {
     let ga = stat_u32(&entry.stats, "pointsAgainst").unwrap_or(0);
 
     TeamRow {
+        team_id: entry.team.id,
         rank: stat_u32(&entry.stats, "rank").unwrap_or((idx + 1) as u32),
         name,
         short_name,
@@ -363,6 +368,7 @@ mod tests {
     #[test]
     fn context_rows_highlights_matched_team() {
         let make_row = |rank: u32, name: &str, short: &str, abbr: &str| TeamRow {
+            team_id: rank.to_string(),
             rank,
             name: name.to_string(),
             short_name: short.to_string(),
