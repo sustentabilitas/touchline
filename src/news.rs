@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use tap::{Pipe, Tap};
 
 use crate::config::{Config, FeedConfig};
 
@@ -62,13 +63,13 @@ pub fn default_feeds_for_team(team: &str) -> Vec<FeedConfig> {
 }
 
 pub fn effective_feeds(config: &Config) -> Vec<FeedConfig> {
-    let mut feeds = if config.use_default_feeds {
-        default_feeds_for_team(&config.team)
-    } else {
-        Vec::new()
-    };
-    feeds.extend(config.feeds.iter().cloned());
-    feeds
+    config
+        .use_default_feeds
+        .then(|| default_feeds_for_team(&config.team))
+        .into_iter()
+        .flatten()
+        .chain(config.feeds.iter().cloned())
+        .collect()
 }
 
 pub fn matches_team_terms(title: &str, summary: &str, terms: &[String]) -> bool {
@@ -191,9 +192,10 @@ fn build_summary(title: &str, summary_raw: Option<&str>, content_raw: Option<&st
 }
 
 fn normalize_url(url: &str) -> String {
-    let trimmed = url.trim();
-    let without_fragment = trimmed.split('#').next().unwrap_or(trimmed);
-    without_fragment.trim_end_matches('/').to_lowercase()
+    url.trim()
+        .pipe(|s| s.split('#').next().unwrap_or(s))
+        .trim_end_matches('/')
+        .to_lowercase()
 }
 
 fn normalize_title(title: &str) -> String {
@@ -205,12 +207,64 @@ fn normalize_title(title: &str) -> String {
 }
 
 fn stable_hex_id(seed: &str) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in seed.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    seed.as_bytes()
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        })
+        .pipe(|hash| format!("{hash:016x}"))
+}
+
+fn entry_to_article(
+    source_name: &str,
+    entry: feed_rs::model::Entry,
+    filter_by_team: bool,
+    team_terms: &[String],
+) -> Option<NewsArticle> {
+    let cleaned_title = entry
+        .title
+        .as_ref()
+        .map(|t| strip_html(&t.content))
+        .filter(|t| !t.is_empty())?;
+    let (source, title) = split_google_news_source(source_name, &cleaned_title);
+
+    let summary = build_summary(
+        &title,
+        entry.summary.as_ref().map(|s| s.content.as_str()),
+        entry.content.as_ref().and_then(|c| c.body.as_deref()),
+    );
+
+    if filter_by_team && !matches_team_terms(&title, &summary, team_terms) {
+        return None;
     }
-    format!("{hash:016x}")
+
+    let url = entry
+        .links
+        .iter()
+        .find(|l| l.rel.as_deref() == Some("alternate") && !l.href.trim().is_empty())
+        .or_else(|| entry.links.iter().find(|l| !l.href.trim().is_empty()))
+        .map(|l| l.href.trim().to_string())
+        .or_else(|| {
+            let id = entry.id.trim();
+            (id.starts_with("http://") || id.starts_with("https://")).then(|| id.to_string())
+        })
+        .unwrap_or_default();
+
+    let id = if url.is_empty() {
+        normalize_title(&title)
+    } else {
+        normalize_url(&url)
+    }
+    .pipe(|seed| stable_hex_id(&seed));
+
+    Some(NewsArticle {
+        id,
+        title,
+        url,
+        source,
+        summary,
+        published_unix: entry.published.or(entry.updated).map(|dt| dt.timestamp()),
+    })
 }
 
 pub fn parse_feed_bytes(
@@ -219,93 +273,39 @@ pub fn parse_feed_bytes(
     filter_by_team: bool,
     team_terms: &[String],
 ) -> Result<Vec<NewsArticle>> {
-    let feed = feed_rs::parser::parse(bytes)
-        .with_context(|| format!("failed to parse RSS/Atom feed from {source_name}"))?;
+    feed_rs::parser::parse(bytes)
+        .with_context(|| format!("failed to parse RSS/Atom feed from {source_name}"))?
+        .entries
+        .into_iter()
+        .filter_map(|entry| entry_to_article(source_name, entry, filter_by_team, team_terms))
+        .collect::<Vec<_>>()
+        .pipe(Ok)
+}
 
-    let mut articles = Vec::new();
-
-    for entry in feed.entries {
-        let raw_title = entry
-            .title
-            .as_ref()
-            .map(|t| t.content.as_str())
-            .unwrap_or_default();
-        let cleaned_title = strip_html(raw_title);
-        if cleaned_title.is_empty() {
-            continue;
-        }
-        let (resolved_source, title) = split_google_news_source(source_name, &cleaned_title);
-
-        let summary_raw = entry.summary.as_ref().map(|s| s.content.as_str());
-        let content_raw = entry.content.as_ref().and_then(|c| c.body.as_deref());
-        let summary = build_summary(&title, summary_raw, content_raw);
-
-        if filter_by_team && !matches_team_terms(&title, &summary, team_terms) {
-            continue;
-        }
-
-        let url = entry
-            .links
-            .iter()
-            .find(|l| l.rel.as_deref() == Some("alternate") && !l.href.trim().is_empty())
-            .or_else(|| entry.links.iter().find(|l| !l.href.trim().is_empty()))
-            .map(|l| l.href.trim().to_string())
-            .or_else(|| {
-                let id = entry.id.trim();
-                if id.starts_with("http://") || id.starts_with("https://") {
-                    Some(id.to_string())
-                } else {
-                    None
-                }
-            })
-            .unwrap_or_default();
-
-        let id_seed = if !url.is_empty() {
-            normalize_url(&url)
-        } else {
-            normalize_title(&title)
-        };
-        let id = stable_hex_id(&id_seed);
-
-        let published_unix = entry.published.or(entry.updated).map(|dt| dt.timestamp());
-
-        articles.push(NewsArticle {
-            id,
-            title,
-            url,
-            source: resolved_source,
-            summary,
-            published_unix,
-        });
-    }
-
-    Ok(articles)
+fn dedupe_articles(articles: Vec<NewsArticle>) -> Vec<NewsArticle> {
+    let (mut seen_ids, mut seen_titles) = (HashSet::new(), HashSet::new());
+    articles
+        .into_iter()
+        .filter(|article| {
+            let norm_title = normalize_title(&article.title);
+            seen_ids.insert(article.id.clone()) && seen_titles.insert(norm_title)
+        })
+        .collect()
 }
 
 pub fn merge_and_sort_articles(batches: Vec<Vec<NewsArticle>>) -> Vec<NewsArticle> {
-    let mut combined: Vec<NewsArticle> = batches.into_iter().flatten().collect();
-
-    combined.sort_by(|a, b| {
-        b.published_unix
-            .cmp(&a.published_unix)
-            .then_with(|| a.title.cmp(&b.title))
-    });
-
-    let mut seen_ids = HashSet::new();
-    let mut seen_titles = HashSet::new();
-    let mut deduped = Vec::with_capacity(combined.len());
-
-    for article in combined {
-        let norm_title = normalize_title(&article.title);
-        if seen_ids.contains(&article.id) || seen_titles.contains(&norm_title) {
-            continue;
-        }
-        seen_ids.insert(article.id.clone());
-        seen_titles.insert(norm_title);
-        deduped.push(article);
-    }
-
-    deduped
+    batches
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .tap_mut(|items| {
+            items.sort_by(|a, b| {
+                b.published_unix
+                    .cmp(&a.published_unix)
+                    .then_with(|| a.title.cmp(&b.title))
+            });
+        })
+        .pipe(dedupe_articles)
 }
 
 pub async fn fetch_feed(

@@ -4,6 +4,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use tap::Pipe;
 
 use crate::news::NewsArticle;
 use crate::standings::CompetitionTable;
@@ -19,11 +20,10 @@ pub struct AppStateCache {
 }
 
 pub fn load_state(path: &Path) -> AppStateCache {
-    let Ok(raw) = fs::read_to_string(path) else {
-        return AppStateCache::default();
-    };
-
-    serde_json::from_str(&raw).unwrap_or_default()
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
 }
 
 pub fn save_state(path: &Path, state: &AppStateCache) -> Result<()> {
@@ -32,11 +32,10 @@ pub fn save_state(path: &Path, state: &AppStateCache) -> Result<()> {
             .with_context(|| format!("failed to create state directory {}", parent.display()))?;
     }
 
-    let serialized =
-        serde_json::to_string_pretty(state).context("failed to serialize state cache to JSON")?;
-    fs::write(path, serialized)
-        .with_context(|| format!("failed to write state cache at {}", path.display()))?;
-    Ok(())
+    serde_json::to_string_pretty(state)
+        .context("failed to serialize state cache to JSON")?
+        .pipe(|serialized| fs::write(path, serialized))
+        .with_context(|| format!("failed to write state cache at {}", path.display()))
 }
 
 #[cfg(test)]

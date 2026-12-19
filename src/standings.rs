@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use tap::{Pipe, Tap};
 
 pub const PREMIER_LEAGUE_URL: &str =
     "https://site.api.espn.com/apis/v2/sports/soccer/eng.1/standings";
@@ -52,26 +53,28 @@ pub struct CompetitionTable {
 
 impl CompetitionTable {
     pub fn find_team_index(&self, query: &str) -> Option<usize> {
-        let needle = query.trim().to_lowercase();
-        if needle.is_empty() {
-            return None;
-        }
-
-        if let Some(idx) = self.rows.iter().position(|row| {
-            row.name.to_lowercase() == needle
-                || row.short_name.to_lowercase() == needle
-                || row.abbreviation.to_lowercase() == needle
-        }) {
-            return Some(idx);
-        }
-
-        self.rows.iter().position(|row| {
-            let name = row.name.to_lowercase();
-            let short = row.short_name.to_lowercase();
-            name.contains(&needle)
-                || short.contains(&needle)
-                || (!short.is_empty() && needle.contains(&short))
-        })
+        query
+            .trim()
+            .to_lowercase()
+            .pipe(|needle| (!needle.is_empty()).then_some(needle))
+            .and_then(|needle| {
+                self.rows
+                    .iter()
+                    .position(|row| {
+                        row.name.to_lowercase() == needle
+                            || row.short_name.to_lowercase() == needle
+                            || row.abbreviation.to_lowercase() == needle
+                    })
+                    .or_else(|| {
+                        self.rows.iter().position(|row| {
+                            let name = row.name.to_lowercase();
+                            let short = row.short_name.to_lowercase();
+                            name.contains(&needle)
+                                || short.contains(&needle)
+                                || (!short.is_empty() && needle.contains(&short))
+                        })
+                    })
+            })
     }
 
     pub fn find_team(&self, query: &str) -> Option<&TeamRow> {
@@ -80,26 +83,19 @@ impl CompetitionTable {
     }
 
     pub fn context_rows(&self, query: &str, window: usize) -> Vec<(&TeamRow, bool)> {
-        if window == 0 || self.rows.is_empty() {
+        let len = self.rows.len();
+        let count = window.min(len);
+        if count == 0 {
             return Vec::new();
         }
 
-        let len = self.rows.len();
-        let count = window.min(len);
-
-        if let Some(idx) = self.find_team_index(query) {
-            let half = count / 2;
-            let max_start = len - count;
-            let start = idx.saturating_sub(half).min(max_start);
-            let end = start + count;
-            (start..end).map(|i| (&self.rows[i], i == idx)).collect()
-        } else {
-            self.rows
-                .iter()
-                .take(count)
-                .map(|row| (row, false))
-                .collect()
-        }
+        self.find_team_index(query)
+            .map(|idx| {
+                idx.saturating_sub(count / 2)
+                    .min(len - count)
+                    .pipe(|start| (start..start + count).map(|i| (&self.rows[i], i == idx)).collect())
+            })
+            .unwrap_or_else(|| self.rows.iter().take(count).map(|row| (row, false)).collect())
     }
 }
 
@@ -151,92 +147,83 @@ struct EspnStat {
 }
 
 fn stat_i64(stats: &[EspnStat], stat_name: &str) -> Option<i64> {
-    let stat = stats
+    stats
         .iter()
-        .find(|s| s.name.as_deref() == Some(stat_name))?;
-
-    if let Some(value) = stat.value {
-        return Some(value.round() as i64);
-    }
-
-    if let Some(display) = stat.display_value.as_deref() {
-        let trimmed = display.trim();
-        if let Ok(parsed) = trimmed.parse::<i64>() {
-            return Some(parsed);
-        }
-        if let Ok(parsed) = trimmed.parse::<f64>() {
-            return Some(parsed.round() as i64);
-        }
-    }
-
-    None
+        .find(|s| s.name.as_deref() == Some(stat_name))
+        .and_then(|stat| {
+            stat.value.map(|v| v.round() as i64).or_else(|| {
+                stat.display_value
+                    .as_deref()
+                    .map(str::trim)
+                    .and_then(|trimmed| {
+                        trimmed
+                            .parse::<i64>()
+                            .ok()
+                            .or_else(|| trimmed.parse::<f64>().ok().map(|v| v.round() as i64))
+                    })
+            })
+        })
 }
 
 fn stat_u32(stats: &[EspnStat], stat_name: &str) -> Option<u32> {
     stat_i64(stats, stat_name).map(|v| v.max(0) as u32)
 }
 
-pub fn parse_espn_standings(competition: Competition, body: &str) -> Result<CompetitionTable> {
-    let parsed: EspnResponse = serde_json::from_str(body).with_context(|| {
-        format!(
-            "failed to parse ESPN {} standings JSON",
-            competition.title()
-        )
-    })?;
+fn entry_to_team_row(idx: usize, entry: EspnEntry) -> TeamRow {
+    let name = entry.team.display_name;
+    let short_name = entry
+        .team
+        .short_display_name
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| name.clone());
+    let gf = stat_u32(&entry.stats, "pointsFor").unwrap_or(0);
+    let ga = stat_u32(&entry.stats, "pointsAgainst").unwrap_or(0);
 
-    let mut entries = Vec::new();
-    for child in parsed.children {
-        if let Some(standings) = child.standings {
-            entries.extend(standings.entries);
-        }
-    }
-    if entries.is_empty() {
-        if let Some(standings) = parsed.standings {
-            entries.extend(standings.entries);
-        }
-    }
-
-    let mut rows = Vec::with_capacity(entries.len());
-    for (idx, entry) in entries.into_iter().enumerate() {
-        let name = entry.team.display_name;
-        let short_name = entry
-            .team
-            .short_display_name
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| name.clone());
-        let abbreviation = entry.team.abbreviation;
-
-        let rank = stat_u32(&entry.stats, "rank").unwrap_or((idx + 1) as u32);
-        let played = stat_u32(&entry.stats, "gamesPlayed").unwrap_or(0);
-        let won = stat_u32(&entry.stats, "wins").unwrap_or(0);
-        let drawn = stat_u32(&entry.stats, "ties").unwrap_or(0);
-        let lost = stat_u32(&entry.stats, "losses").unwrap_or(0);
-        let gf = stat_u32(&entry.stats, "pointsFor").unwrap_or(0);
-        let ga = stat_u32(&entry.stats, "pointsAgainst").unwrap_or(0);
-        let gd = stat_i64(&entry.stats, "pointDifferential")
+    TeamRow {
+        rank: stat_u32(&entry.stats, "rank").unwrap_or((idx + 1) as u32),
+        name,
+        short_name,
+        abbreviation: entry.team.abbreviation,
+        played: stat_u32(&entry.stats, "gamesPlayed").unwrap_or(0),
+        won: stat_u32(&entry.stats, "wins").unwrap_or(0),
+        drawn: stat_u32(&entry.stats, "ties").unwrap_or(0),
+        lost: stat_u32(&entry.stats, "losses").unwrap_or(0),
+        gf,
+        ga,
+        gd: stat_i64(&entry.stats, "pointDifferential")
             .map(|v| v as i32)
-            .unwrap_or_else(|| gf as i32 - ga as i32);
-        let points = stat_u32(&entry.stats, "points").unwrap_or(0);
-
-        rows.push(TeamRow {
-            rank,
-            name,
-            short_name,
-            abbreviation,
-            played,
-            won,
-            drawn,
-            lost,
-            gf,
-            ga,
-            gd,
-            points,
-        });
+            .unwrap_or_else(|| gf as i32 - ga as i32),
+        points: stat_u32(&entry.stats, "points").unwrap_or(0),
     }
+}
 
-    rows.sort_by_key(|row| row.rank);
-
-    Ok(CompetitionTable { competition, rows })
+pub fn parse_espn_standings(competition: Competition, body: &str) -> Result<CompetitionTable> {
+    serde_json::from_str::<EspnResponse>(body)
+        .with_context(|| {
+            format!(
+                "failed to parse ESPN {} standings JSON",
+                competition.title()
+            )
+        })?
+        .pipe(|parsed| {
+            let child_entries: Vec<_> = parsed
+                .children
+                .into_iter()
+                .filter_map(|child| child.standings)
+                .flat_map(|standings| standings.entries)
+                .collect();
+            if child_entries.is_empty() {
+                parsed.standings.map(|s| s.entries).unwrap_or_default()
+            } else {
+                child_entries
+            }
+        })
+        .into_iter()
+        .enumerate()
+        .map(|(idx, entry)| entry_to_team_row(idx, entry))
+        .collect::<Vec<_>>()
+        .tap_mut(|rows| rows.sort_by_key(|row| row.rank))
+        .pipe(|rows| Ok(CompetitionTable { competition, rows }))
 }
 
 pub async fn fetch_standings(

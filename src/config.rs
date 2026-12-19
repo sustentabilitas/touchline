@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use tap::Pipe;
 
 fn default_team() -> String {
     "Arsenal".to_string()
@@ -94,11 +95,11 @@ pub fn load_config(path: &Path) -> Result<(Config, bool)> {
         return Ok((Config::default(), false));
     }
 
-    let raw = fs::read_to_string(path)
-        .with_context(|| format!("failed to read config file at {}", path.display()))?;
-    let config: Config = toml::from_str(&raw)
-        .with_context(|| format!("failed to parse config TOML at {}", path.display()))?;
-    Ok((config, true))
+    fs::read_to_string(path)
+        .with_context(|| format!("failed to read config file at {}", path.display()))?
+        .pipe(|raw| toml::from_str::<Config>(&raw))
+        .with_context(|| format!("failed to parse config TOML at {}", path.display()))
+        .map(|config| (config, true))
 }
 
 pub fn save_config(path: &Path, config: &Config) -> Result<()> {
@@ -107,10 +108,10 @@ pub fn save_config(path: &Path, config: &Config) -> Result<()> {
             .with_context(|| format!("failed to create config directory {}", parent.display()))?;
     }
 
-    let serialized = toml::to_string_pretty(config).context("failed to serialize config to TOML")?;
-    fs::write(path, serialized)
-        .with_context(|| format!("failed to write config file at {}", path.display()))?;
-    Ok(())
+    toml::to_string_pretty(config)
+        .context("failed to serialize config to TOML")?
+        .pipe(|serialized| fs::write(path, serialized))
+        .with_context(|| format!("failed to write config file at {}", path.display()))
 }
 
 #[cfg(test)]
