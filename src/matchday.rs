@@ -5,32 +5,26 @@ use tap::{Pipe, Tap};
 
 use crate::standings::Competition;
 
-pub fn scoreboard_url(comp: Competition) -> &'static str {
-    match comp {
-        Competition::PremierLeague => {
-            "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/scoreboard"
-        }
-        Competition::ChampionsLeague => {
-            "https://site.api.espn.com/apis/site/v2/sports/soccer/uefa.champions/scoreboard"
-        }
-    }
+pub fn scoreboard_url(comp: &Competition) -> String {
+    format!(
+        "https://site.api.espn.com/apis/site/v2/sports/soccer/{}/scoreboard",
+        comp.slug()
+    )
 }
 
-pub fn schedule_url(comp: Competition, team_id: &str, upcoming: bool) -> String {
-    let slug = match comp {
-        Competition::PremierLeague => "eng.1",
-        Competition::ChampionsLeague => "uefa.champions",
-    };
+pub fn schedule_url(comp: &Competition, team_id: &str, upcoming: bool) -> String {
     let suffix = if upcoming { "?fixture=true" } else { "" };
-    format!("https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/teams/{team_id}/schedule{suffix}")
+    format!(
+        "https://site.api.espn.com/apis/site/v2/sports/soccer/{}/teams/{team_id}/schedule{suffix}",
+        comp.slug()
+    )
 }
 
-pub fn summary_url(comp: Competition, event_id: &str) -> String {
-    let slug = match comp {
-        Competition::PremierLeague => "eng.1",
-        Competition::ChampionsLeague => "uefa.champions",
-    };
-    format!("https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/summary?event={event_id}")
+pub fn summary_url(comp: &Competition, event_id: &str) -> String {
+    format!(
+        "https://site.api.espn.com/apis/site/v2/sports/soccer/{}/summary?event={event_id}",
+        comp.slug()
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -301,7 +295,7 @@ fn competitor_matches(comp: &EspnCompetitor, team_id: &str, team_name: &str) -> 
 }
 
 pub fn parse_live_match(
-    competition: Competition,
+    competition: &Competition,
     body: &str,
     team_id: &str,
     team_name: &str,
@@ -352,7 +346,7 @@ pub fn parse_live_match(
 
             Some(LiveMatch {
                 event_id: event.id,
-                competition,
+                competition: competition.clone(),
                 clock: status.short_detail,
                 home_team: team_label(&home.team),
                 away_team: team_label(&away.team),
@@ -365,7 +359,7 @@ pub fn parse_live_match(
 }
 
 pub fn parse_completed_schedule(
-    competition: Competition,
+    competition: &Competition,
     body: &str,
     team_id: &str,
     team_name: &str,
@@ -398,7 +392,7 @@ pub fn parse_completed_schedule(
             };
             Some(CompletedMatch {
                 event_id: event.id,
-                competition,
+                competition: competition.clone(),
                 date_unix,
                 opponent: team_label(&opp.team),
                 team_score,
@@ -411,7 +405,7 @@ pub fn parse_completed_schedule(
 }
 
 pub fn parse_upcoming_schedule(
-    competition: Competition,
+    competition: &Competition,
     body: &str,
 ) -> Result<Vec<UpcomingFixture>> {
     serde_json::from_str::<EspnEventsResponse>(body)
@@ -429,7 +423,7 @@ pub fn parse_upcoming_schedule(
             let away = comp.competitors.iter().find(|c| c.home_away == "away")?;
             Some(UpcomingFixture {
                 event_id: event.id,
-                competition,
+                competition: competition.clone(),
                 kickoff_unix,
                 home_team: team_label(&home.team),
                 away_team: team_label(&away.team),
@@ -440,7 +434,7 @@ pub fn parse_upcoming_schedule(
 }
 
 pub fn parse_lineups(
-    competition: Competition,
+    competition: &Competition,
     event_id: &str,
     label: &str,
     body: &str,
@@ -483,7 +477,7 @@ pub fn parse_lineups(
             } else {
                 Ok(Some(MatchLineups {
                     event_id: event_id.to_string(),
-                    competition,
+                    competition: competition.clone(),
                     label: label.to_string(),
                     teams,
                 }))
@@ -513,20 +507,22 @@ pub fn format_local_kickoff(kickoff_unix: i64) -> String {
 
 pub async fn fetch_matchday(
     client: &reqwest::Client,
+    competitions: &[Competition],
     team_id: &str,
     team_name: &str,
 ) -> MatchdayInfo {
-    let comps = [Competition::PremierLeague, Competition::ChampionsLeague];
-
-    // Fetch live scoreboards for both competitions concurrently
-    let live_futs = comps.iter().map(|&comp| async move {
-        let resp = client.get(scoreboard_url(comp)).send().await.ok()?;
-        let body = resp.error_for_status().ok()?.text().await.ok()?;
-        parse_live_match(comp, &body, team_id, team_name).ok().flatten()
+    let live_futs = competitions.iter().map(|comp| {
+        let url = scoreboard_url(comp);
+        async move {
+            let resp = client.get(&url).send().await.ok()?;
+            let body = resp.error_for_status().ok()?.text().await.ok()?;
+            parse_live_match(comp, &body, team_id, team_name)
+                .ok()
+                .flatten()
+        }
     });
 
-    // Fetch completed schedules & upcoming fixtures concurrently (if team_id is known)
-    let completed_futs = comps.iter().map(|&comp| async move {
+    let completed_futs = competitions.iter().map(|comp| async move {
         if team_id.is_empty() {
             return Vec::new();
         }
@@ -543,7 +539,7 @@ pub async fn fetch_matchday(
         parse_completed_schedule(comp, &body, team_id, team_name).unwrap_or_default()
     });
 
-    let upcoming_futs = comps.iter().map(|&comp| async move {
+    let upcoming_futs = competitions.iter().map(|comp| async move {
         if team_id.is_empty() {
             return Vec::new();
         }
@@ -590,22 +586,26 @@ pub async fn fetch_matchday(
     // Fetch line-ups: prefer live match, then upcoming fixture (if announced), else most recent completed match
     let mut lineup_candidates: Vec<(Competition, String, &'static str)> = Vec::new();
     if let Some(ref m) = live {
-        lineup_candidates.push((m.competition, m.event_id.clone(), "Live Line-ups"));
+        lineup_candidates.push((m.competition.clone(), m.event_id.clone(), "Live Line-ups"));
     }
     if let Some(ref f) = next_fixture {
-        lineup_candidates.push((f.competition, f.event_id.clone(), "Upcoming Line-ups"));
+        lineup_candidates.push((f.competition.clone(), f.event_id.clone(), "Upcoming Line-ups"));
     }
     if let Some(last) = recent_form.first() {
-        lineup_candidates.push((last.competition, last.event_id.clone(), "Last Match Line-ups"));
+        lineup_candidates.push((
+            last.competition.clone(),
+            last.event_id.clone(),
+            "Last Match Line-ups",
+        ));
     }
 
     let mut lineups = None;
     for (comp, ev_id, label) in lineup_candidates {
-        let url = summary_url(comp, &ev_id);
+        let url = summary_url(&comp, &ev_id);
         if let Ok(resp) = client.get(&url).send().await {
             if let Ok(ok) = resp.error_for_status() {
                 if let Ok(body) = ok.text().await {
-                    if let Ok(Some(parsed)) = parse_lineups(comp, &ev_id, label, &body) {
+                    if let Ok(Some(parsed)) = parse_lineups(&comp, &ev_id, label, &body) {
                         lineups = Some(parsed);
                         break;
                     }
@@ -646,7 +646,7 @@ mod tests {
           }]
         }"#;
 
-        let live = parse_live_match(Competition::PremierLeague, json, "359", "Arsenal")
+        let live = parse_live_match(&Competition::premier_league(), json, "359", "Arsenal")
             .unwrap()
             .expect("live match");
         assert_eq!(live.clock, "67'");
@@ -672,7 +672,9 @@ mod tests {
             }]
           }]
         }"#;
-        let completed = parse_completed_schedule(Competition::PremierLeague, sched, "359", "Arsenal").unwrap();
+        let completed =
+            parse_completed_schedule(&Competition::premier_league(), sched, "359", "Arsenal")
+                .unwrap();
         assert_eq!(completed.len(), 1);
         assert_eq!(completed[0].result, FormResult::Win);
         assert_eq!(completed[0].opponent, "Bournemouth");
@@ -688,9 +690,14 @@ mod tests {
             ]
           }]
         }"#;
-        let lineups = parse_lineups(Competition::PremierLeague, "500", "Last Match Line-ups", summary)
-            .unwrap()
-            .expect("lineups");
+        let lineups = parse_lineups(
+            &Competition::premier_league(),
+            "500",
+            "Last Match Line-ups",
+            summary,
+        )
+        .unwrap()
+        .expect("lineups");
         assert_eq!(lineups.teams.len(), 1);
         assert_eq!(lineups.teams[0].formation, "4-3-3");
         assert_eq!(lineups.teams[0].starters.len(), 1);

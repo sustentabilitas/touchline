@@ -123,19 +123,36 @@ struct StatusFormat {
     live_only: bool,
 }
 
+fn configured_competitions(config: &Config) -> Vec<Competition> {
+    let comps: Vec<Competition> = config
+        .competitions
+        .iter()
+        .map(Competition::new)
+        .filter(|c| !c.slug().is_empty())
+        .collect();
+    if comps.is_empty() {
+        vec![
+            Competition::premier_league(),
+            Competition::champions_league(),
+        ]
+    } else {
+        comps
+    }
+}
+
 fn format_status_line(
     team: &str,
-    pl: Option<&CompetitionTable>,
-    ucl: Option<&CompetitionTable>,
+    comps: &[Competition],
+    tables: &std::collections::BTreeMap<String, CompetitionTable>,
     matchday: &MatchdayInfo,
     unread: usize,
     now_unix: i64,
     fmt: StatusFormat,
 ) -> String {
     let (compact, live_only) = (fmt.compact, fmt.live_only);
-    let abbr = [pl, ucl]
-        .into_iter()
-        .flatten()
+    let abbr = comps
+        .iter()
+        .filter_map(|c| tables.get(c.slug()))
         .find_map(|t| {
             t.find_team(team)
                 .map(|r| r.abbreviation.clone())
@@ -174,17 +191,19 @@ fn format_status_line(
         } else if compact {
             format!("{abbr} Idle")
         } else {
-            format!("{team}: No live or upcoming PL/UCL match")
+            format!("{team}: No live or upcoming match")
         };
     }
 
     if compact {
-        let rank_tag = pl
-            .and_then(|t| t.find_team(team))
-            .map(|r| format!("#{} PL", r.rank))
-            .or_else(|| {
-                ucl.and_then(|t| t.find_team(team))
-                    .map(|r| format!("#{} UCL", r.rank))
+        let rank_tag = comps
+            .iter()
+            .filter(|c| c.has_standings())
+            .find_map(|c| {
+                tables
+                    .get(c.slug())
+                    .and_then(|t| t.find_team(team))
+                    .map(|r| format!("#{} {}", r.rank, c.short_tag()))
             })
             .unwrap_or_else(|| "—".to_string());
         let match_part = if let Some(ref live) = matchday.live {
@@ -203,8 +222,11 @@ fn format_status_line(
         return format!("{abbr} {rank_tag}{match_part}{unread_part}");
     }
 
-    let pl_str = format_comp_status("PL", pl, team);
-    let ucl_str = format_comp_status("UCL", ucl, team);
+    let comp_parts: Vec<String> = comps
+        .iter()
+        .filter(|c| c.has_standings())
+        .map(|c| format_comp_status(&c.short_tag(), tables.get(c.slug()), team))
+        .collect();
     let match_str = if let Some(ref live) = matchday.live {
         format!(
             " | LIVE {} {} {}-{} {}",
@@ -228,7 +250,10 @@ fn format_status_line(
         format!(" | Form: {letters}")
     };
 
-    format!("{team} | {pl_str} | {ucl_str}{match_str}{form_str} | {unread} unread")
+    format!(
+        "{team} | {}{match_str}{form_str} | {unread} unread",
+        comp_parts.join(" | ")
+    )
 }
 
 async fn run_status(compact: bool, live_only: bool) -> Result<()> {
@@ -236,31 +261,35 @@ async fn run_status(compact: bool, live_only: bool) -> Result<()> {
     let (config, _) = load_config(&paths.config_file())?;
     let mut cache = load_state(&paths.state_file());
     let client = build_http_client()?;
+    let comps = configured_competitions(&config);
 
-    let (pl_res, ucl_res) = tokio::join!(
-        fetch_standings(&client, Competition::PremierLeague),
-        fetch_standings(&client, Competition::ChampionsLeague),
-    );
+    let table_futs = comps
+        .iter()
+        .filter(|c| c.has_standings())
+        .map(|comp| {
+            let client = client.clone();
+            let comp = comp.clone();
+            async move { (comp.slug().to_string(), fetch_standings(&client, &comp).await) }
+        });
 
     let mut updated = false;
-    if let Ok(table) = pl_res {
-        cache.premier_league = Some(table);
-        updated = true;
+    for (slug, res) in join_all(table_futs).await {
+        if let Ok(table) = res {
+            cache.tables.insert(slug, table);
+            updated = true;
+        }
     }
-    if let Ok(table) = ucl_res {
-        cache.champions_league = Some(table);
-        updated = true;
-    }
-    let team_id = [&cache.premier_league, &cache.champions_league]
-        .into_iter()
-        .flatten()
+
+    let team_id = comps
+        .iter()
+        .filter_map(|c| cache.tables.get(c.slug()))
         .find_map(|t| {
             t.find_team(&config.team)
                 .map(|r| r.team_id.clone())
                 .filter(|id| !id.is_empty())
         })
         .unwrap_or_default();
-    let matchday = fetch_matchday(&client, &team_id, &config.team).await;
+    let matchday = fetch_matchday(&client, &comps, &team_id, &config.team).await;
     cache.matchday = Some(matchday.clone());
     if updated || !team_id.is_empty() {
         cache.last_updated_unix = Some(Utc::now().timestamp());
@@ -275,8 +304,8 @@ async fn run_status(compact: bool, live_only: bool) -> Result<()> {
 
     let line = format_status_line(
         &config.team,
-        cache.premier_league.as_ref(),
-        cache.champions_league.as_ref(),
+        &comps,
+        &cache.tables,
         &matchday,
         unread,
         Utc::now().timestamp(),
@@ -309,13 +338,14 @@ fn spawn_logo(
 
 fn spawn_matchday(
     client: reqwest::Client,
+    competitions: Vec<Competition>,
     team_id: String,
     team_name: String,
     tx: mpsc::UnboundedSender<BgMessage>,
     generation: u64,
 ) {
     tokio::spawn(async move {
-        let info = fetch_matchday(&client, &team_id, &team_name).await;
+        let info = fetch_matchday(&client, &competitions, &team_id, &team_name).await;
         let _ = tx.send(BgMessage {
             generation,
             event: BgEvent::Matchday(Box::new(info)),
@@ -331,37 +361,31 @@ fn spawn_refresh(
     tx: mpsc::UnboundedSender<BgMessage>,
     generation: u64,
 ) -> usize {
-    // 1. Premier League standings
-    {
+    let comps = configured_competitions(&config);
+    let table_comps: Vec<Competition> = comps
+        .iter()
+        .filter(|c| c.has_standings())
+        .cloned()
+        .collect();
+    let mut spawned = 0usize;
+
+    // 1. League standings for each configured table competition
+    for comp in table_comps {
         let client = client.clone();
         let tx = tx.clone();
         tokio::spawn(async move {
-            let res = fetch_standings(&client, Competition::PremierLeague)
+            let res = fetch_standings(&client, &comp)
                 .await
                 .map_err(|err| err.to_string());
             let _ = tx.send(BgMessage {
                 generation,
-                event: BgEvent::Standings(Competition::PremierLeague, res),
+                event: BgEvent::Standings(comp, res),
             });
         });
+        spawned += 1;
     }
 
-    // 2. Champions League standings
-    {
-        let client = client.clone();
-        let tx = tx.clone();
-        tokio::spawn(async move {
-            let res = fetch_standings(&client, Competition::ChampionsLeague)
-                .await
-                .map_err(|err| err.to_string());
-            let _ = tx.send(BgMessage {
-                generation,
-                event: BgEvent::Standings(Competition::ChampionsLeague, res),
-            });
-        });
-    }
-
-    // 3. All configured RSS/Atom news feeds concurrently
+    // 2. All configured RSS/Atom news feeds concurrently
     {
         let client = client.clone();
         let tx = tx.clone();
@@ -395,12 +419,14 @@ fn spawn_refresh(
                 event: BgEvent::News(merged, warnings),
             });
         });
+        spawned += 1;
     }
 
-    // 4. Matchday (live score, next fixture, recent form, line-ups)
-    spawn_matchday(client, team_id, config.team, tx, generation);
+    // 3. Matchday (live score, next fixture, recent form, line-ups across all configured competitions)
+    spawn_matchday(client, comps, team_id, config.team, tx, generation);
+    spawned += 1;
 
-    4
+    spawned
 }
 
 fn open_url(url: &str) -> Result<()> {
@@ -484,16 +510,18 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Vec<AppAction> {
             app.view = ViewMode::Dashboard;
             Vec::new()
         }
-        KeyCode::Char('1') => {
-            app.open_full_table(Competition::PremierLeague);
-            Vec::new()
-        }
-        KeyCode::Char('2') => {
-            app.open_full_table(Competition::ChampionsLeague);
-            Vec::new()
-        }
-        KeyCode::Char('3') => {
+        KeyCode::Char('l') => {
             app.view = ViewMode::Lineups;
+            Vec::new()
+        }
+        KeyCode::Char(c @ '1'..='9') => {
+            let idx = (c as usize) - ('1' as usize);
+            let table_comps = app.table_competitions();
+            if let Some(comp) = table_comps.get(idx) {
+                app.open_full_table(comp.clone());
+            } else if c == '3' {
+                app.view = ViewMode::Lineups;
+            }
             Vec::new()
         }
         KeyCode::Char('j') | KeyCode::Down => {
@@ -690,10 +718,7 @@ async fn run_event_loop(
 
                 match msg.event {
                     BgEvent::Standings(comp, Ok(table)) => {
-                        match comp {
-                            Competition::PremierLeague => app.premier_league = Some(table),
-                            Competition::ChampionsLeague => app.champions_league = Some(table),
-                        }
+                        app.tables.insert(comp.slug().to_string(), table);
                         if !matchday_fetched_with_id {
                             let resolved_id = app.resolved_team_id();
                             if !resolved_id.is_empty() {
@@ -701,6 +726,7 @@ async fn run_event_loop(
                                 pending_tasks += 1;
                                 spawn_matchday(
                                     client.clone(),
+                                    app.configured_competitions(),
                                     resolved_id,
                                     app.config.team.clone(),
                                     bg_tx.clone(),
@@ -763,6 +789,7 @@ async fn run_event_loop(
                     let resolved_id = app.resolved_team_id();
                     spawn_matchday(
                         client.clone(),
+                        app.configured_competitions(),
                         resolved_id,
                         app.config.team.clone(),
                         bg_tx.clone(),
@@ -806,10 +833,10 @@ mod tests {
         let mut app = App::new(Config::default(), AppStateCache::default(), false);
 
         assert_eq!(handle_key(&mut app, press(KeyCode::Char('1'))), Vec::new());
-        assert_eq!(app.view, ViewMode::FullTable(Competition::PremierLeague));
+        assert_eq!(app.view, ViewMode::FullTable(Competition::premier_league()));
 
         assert_eq!(handle_key(&mut app, press(KeyCode::Char('2'))), Vec::new());
-        assert_eq!(app.view, ViewMode::FullTable(Competition::ChampionsLeague));
+        assert_eq!(app.view, ViewMode::FullTable(Competition::champions_league()));
 
         assert_eq!(handle_key(&mut app, press(KeyCode::Esc)), Vec::new());
         assert_eq!(app.view, ViewMode::Dashboard);
@@ -859,7 +886,7 @@ mod tests {
         use touchline::standings::TeamRow;
 
         let pl = CompetitionTable {
-            competition: Competition::PremierLeague,
+            competition: Competition::premier_league(),
             rows: vec![TeamRow {
                 team_id: "359".into(),
                 logo_url: String::new(),
@@ -877,10 +904,13 @@ mod tests {
                 points: 34,
             }],
         };
+        let mut tables = std::collections::BTreeMap::new();
+        tables.insert("eng.1".to_string(), pl);
+        let comps = vec![Competition::premier_league()];
         let md = MatchdayInfo {
             live: Some(LiveMatch {
                 event_id: "401".into(),
-                competition: Competition::PremierLeague,
+                competition: Competition::premier_league(),
                 clock: "67'".into(),
                 home_team: "Arsenal".into(),
                 away_team: "Man Utd".into(),
@@ -897,8 +927,8 @@ mod tests {
 
         let compact = format_status_line(
             "Arsenal",
-            Some(&pl),
-            None,
+            &comps,
+            &tables,
             &md,
             3,
             1_700_000_000,
@@ -911,8 +941,8 @@ mod tests {
 
         let live_full = format_status_line(
             "Arsenal",
-            Some(&pl),
-            None,
+            &comps,
+            &tables,
             &md,
             3,
             1_700_000_000,
@@ -926,8 +956,8 @@ mod tests {
 
         let live_compact = format_status_line(
             "Arsenal",
-            Some(&pl),
-            None,
+            &comps,
+            &tables,
             &md,
             3,
             1_700_000_000,

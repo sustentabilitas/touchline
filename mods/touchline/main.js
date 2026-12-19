@@ -23,6 +23,8 @@ import {
   fetchAllData,
   findTeamIndex,
   contextRows,
+  competitionMeta,
+  DEFAULT_COMPETITIONS,
 } from "./data.js";
 import { relativeAge } from "./rss.js";
 import { formatCountdown, formatKickoff } from "./matchday.js";
@@ -117,10 +119,9 @@ export default class Touchline extends View {
         matchday: this.cache?.matchday ?? null,
         articleIds: new Set(this.seenArticleIds),
       };
-      const res = await fetchAllData(this.config, this.cache.pl, this.cache.ucl);
+      const res = await fetchAllData(this.config, this.cache?.tables ?? {});
       this.cache = {
-        pl: res.pl,
-        ucl: res.ucl,
+        tables: res.tables,
         matchday: res.matchday,
         articles: res.articles,
         lastUpdated: res.lastUpdated,
@@ -217,7 +218,12 @@ export default class Touchline extends View {
   openInput(mode, cx) {
     this.closeInput();
     this.mode = mode;
-    const initial = mode === "team" ? this.config.team : "";
+    const initial =
+      mode === "team"
+        ? this.config.team
+        : mode === "comps"
+          ? (this.config.competitions ?? DEFAULT_COMPETITIONS).join(", ")
+          : "";
     this.inputValue = initial;
     this.input = InputState.new({ value: initial });
     if (initial) {
@@ -279,6 +285,19 @@ export default class Touchline extends View {
           { name: hostNameFromUrl(val), url: val, filterByTeam: false },
         ];
         this.config = { ...this.config, customFeeds: nextFeeds };
+        saveConfig(this.config);
+      }
+      this.closeInput(cx);
+      this.refresh(cx);
+      return;
+    }
+    if (mode === "comps") {
+      const nextComps = val
+        .split(",")
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean);
+      if (nextComps.length > 0) {
+        this.config = { ...this.config, competitions: nextComps };
         saveConfig(this.config);
       }
       this.closeInput(cx);
@@ -429,6 +448,14 @@ export default class Touchline extends View {
       )
       .child(
         this.renderButton(
+          "tl-comps-btn",
+          "Comps",
+          t,
+          (_e, cx) => this.openInput("comps", cx)
+        )
+      )
+      .child(
+        this.renderButton(
           "tl-alerts-toggle",
           this.config.alertsEnabled === false ? "Alerts: Off" : "Alerts: On",
           t,
@@ -475,7 +502,11 @@ export default class Touchline extends View {
   renderInputBar(t) {
     if (!this.mode || !this.input) return null;
     const label =
-      this.mode === "team" ? "Track club:" : "Add RSS/Atom feed URL:";
+      this.mode === "team"
+        ? "Track club:"
+        : this.mode === "comps"
+          ? "Competitions (e.g. eng.1, uefa.champions, eng.fa, esp.1):"
+          : "Add RSS/Atom feed URL:";
     return h_flex()
       .w_full()
       .px(14)
@@ -980,6 +1011,10 @@ export default class Touchline extends View {
   }
 
   renderDashboard(t) {
+    const comps = (this.config.competitions ?? DEFAULT_COMPETITIONS).filter(
+      (slug) => competitionMeta(slug).hasStandings
+    );
+    const visible = (comps.length ? comps : DEFAULT_COMPETITIONS).slice(0, 3);
     return v_flex()
       .flex_1()
       .min_h(0)
@@ -991,25 +1026,18 @@ export default class Touchline extends View {
         h_flex()
           .w_full()
           .gap(10)
-          .child(
-            this.renderStandingsCard(
-              "tl-card-pl",
-              "Premier League",
-              "PL",
-              "pl",
-              this.cache?.pl,
-              t
-            )
-          )
-          .child(
-            this.renderStandingsCard(
-              "tl-card-ucl",
-              "Champions League",
-              "UCL",
-              "ucl",
-              this.cache?.ucl,
-              t
-            )
+          .children(
+            visible.map((slug) => {
+              const meta = competitionMeta(slug);
+              return this.renderStandingsCard(
+                `tl-card-${slug}`,
+                meta.title,
+                meta.tag,
+                `table:${slug}`,
+                this.cache?.tables?.[slug],
+                t
+              );
+            })
           )
       )
       .child(this.renderNewsPanel(t));
@@ -1177,13 +1205,11 @@ export default class Touchline extends View {
     if (inputBar) root = root.child(inputBar);
     if (warnBar) root = root.child(warnBar);
 
-    if (this.view === "pl") {
+    if (this.view.startsWith("table:")) {
+      const slug = this.view.slice("table:".length);
+      const meta = competitionMeta(slug);
       root = root.child(
-        this.renderFullTable("PL", "Premier League Standings", this.cache?.pl, t)
-      );
-    } else if (this.view === "ucl") {
-      root = root.child(
-        this.renderFullTable("UCL", "Champions League Standings", this.cache?.ucl, t)
+        this.renderFullTable(meta.tag, `${meta.title} Standings`, this.cache?.tables?.[slug], t)
       );
     } else if (this.view === "lineups") {
       root = root.child(this.renderLineupsView(t));

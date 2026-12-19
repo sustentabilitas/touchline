@@ -42,7 +42,7 @@ const FALLBACK_TEAMS: &[&str] = &[
     "Wolverhampton Wanderers",
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ViewMode {
     Dashboard,
     FullTable(Competition),
@@ -62,8 +62,7 @@ pub enum AppAction {
 #[derive(Debug, Clone)]
 pub struct App {
     pub config: Config,
-    pub premier_league: Option<CompetitionTable>,
-    pub champions_league: Option<CompetitionTable>,
+    pub tables: BTreeMap<String, CompetitionTable>,
     pub matchday: Option<MatchdayInfo>,
     pub logo: Option<LogoCells>,
     pub articles: Vec<NewsArticle>,
@@ -83,8 +82,7 @@ impl App {
     pub fn new(config: Config, cache: AppStateCache, open_picker_on_start: bool) -> Self {
         Self {
             config,
-            premier_league: cache.premier_league,
-            champions_league: cache.champions_league,
+            tables: cache.tables,
             matchday: cache.matchday,
             logo: None,
             articles: cache.articles,
@@ -103,8 +101,7 @@ impl App {
 
     pub fn to_state_cache(&self) -> AppStateCache {
         AppStateCache {
-            premier_league: self.premier_league.clone(),
-            champions_league: self.champions_league.clone(),
+            tables: self.tables.clone(),
             matchday: self.matchday.clone(),
             articles: self.articles.clone(),
             last_updated_unix: self.last_updated_unix,
@@ -127,18 +124,46 @@ impl App {
         self.articles.get(self.news_selected)
     }
 
+    pub fn configured_competitions(&self) -> Vec<Competition> {
+        let comps: Vec<Competition> = self
+            .config
+            .competitions
+            .iter()
+            .map(Competition::new)
+            .filter(|c| !c.slug().is_empty())
+            .collect();
+        if comps.is_empty() {
+            vec![
+                Competition::premier_league(),
+                Competition::champions_league(),
+            ]
+        } else {
+            comps
+        }
+    }
+
+    pub fn table_competitions(&self) -> Vec<Competition> {
+        self.configured_competitions()
+            .into_iter()
+            .filter(|c| c.has_standings())
+            .collect()
+    }
+
+    pub fn table_for(&self, comp: &Competition) -> Option<&CompetitionTable> {
+        self.tables.get(comp.slug())
+    }
+
     pub fn active_table(&self) -> Option<&CompetitionTable> {
-        match self.view {
-            ViewMode::FullTable(Competition::PremierLeague) => self.premier_league.as_ref(),
-            ViewMode::FullTable(Competition::ChampionsLeague) => self.champions_league.as_ref(),
+        match &self.view {
+            ViewMode::FullTable(comp) => self.tables.get(comp.slug()),
             ViewMode::Dashboard | ViewMode::Lineups => None,
         }
     }
 
     pub fn resolved_team_id(&self) -> String {
-        [&self.premier_league, &self.champions_league]
-            .into_iter()
-            .flatten()
+        self.configured_competitions()
+            .iter()
+            .filter_map(|c| self.tables.get(c.slug()))
             .find_map(|table| {
                 table
                     .find_team(&self.config.team)
@@ -149,9 +174,9 @@ impl App {
     }
 
     pub fn resolved_logo_url(&self) -> String {
-        [&self.premier_league, &self.champions_league]
-            .into_iter()
-            .flatten()
+        self.configured_competitions()
+            .iter()
+            .filter_map(|c| self.tables.get(c.slug()))
             .find_map(|table| {
                 table
                     .find_team(&self.config.team)
@@ -165,9 +190,8 @@ impl App {
         let mut seen = HashSet::new();
         std::iter::once(self.config.team.as_str())
             .chain(
-                [&self.premier_league, &self.champions_league]
-                    .into_iter()
-                    .flatten()
+                self.tables
+                    .values()
                     .filter_map(|table| table.find_team(&self.config.team))
                     .flat_map(|row| [row.short_name.as_str(), row.name.as_str()]),
             )
@@ -180,9 +204,8 @@ impl App {
     pub fn filtered_picker_teams(&self) -> Vec<String> {
         let needle = self.team_query.trim().to_lowercase();
 
-        [&self.premier_league, &self.champions_league]
-            .into_iter()
-            .flatten()
+        self.tables
+            .values()
             .flat_map(|table| table.rows.iter().map(|row| row.name.trim()))
             .filter(|name| !name.is_empty())
             .fold(BTreeMap::<String, String>::new(), |mut acc, name| {
@@ -418,7 +441,7 @@ mod tests {
     #[test]
     fn team_picker_updates_config_and_triggers_refresh() {
         let pl = CompetitionTable {
-            competition: Competition::PremierLeague,
+            competition: Competition::premier_league(),
             rows: vec![
                 sample_row(1, "Liverpool", "Liverpool", "LIV"),
                 sample_row(2, "Arsenal", "Arsenal", "ARS"),
@@ -426,16 +449,18 @@ mod tests {
             ],
         };
         let ucl = CompetitionTable {
-            competition: Competition::ChampionsLeague,
+            competition: Competition::champions_league(),
             rows: vec![
                 sample_row(1, "Liverpool", "Liverpool", "LIV"),
                 sample_row(2, "Real Madrid", "Real Madrid", "RMA"),
             ],
         };
 
+        let mut tables = BTreeMap::new();
+        tables.insert("eng.1".to_string(), pl);
+        tables.insert("uefa.champions".to_string(), ucl);
         let cache = AppStateCache {
-            premier_league: Some(pl),
-            champions_league: Some(ucl),
+            tables,
             ..Default::default()
         };
 
@@ -462,8 +487,8 @@ mod tests {
         assert_eq!(app.team_terms(), vec!["Manchester City", "Man City"]);
 
         // open_full_table selects the club's row in PL
-        app.open_full_table(Competition::PremierLeague);
-        assert_eq!(app.view, ViewMode::FullTable(Competition::PremierLeague));
+        app.open_full_table(Competition::premier_league());
+        assert_eq!(app.view, ViewMode::FullTable(Competition::premier_league()));
         assert_eq!(app.table_selected, 2);
 
         // Re-confirming the same team produces no actions

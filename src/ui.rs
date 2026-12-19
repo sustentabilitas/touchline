@@ -47,7 +47,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
 
     draw_header(frame, app, chunks[0], now_unix);
 
-    match app.view {
+    match &app.view {
         ViewMode::Dashboard => draw_dashboard(frame, app, chunks[1], now_unix),
         ViewMode::FullTable(comp) => draw_full_table(frame, app, comp, chunks[1]),
         ViewMode::Lineups => draw_lineups(frame, app, chunks[1]),
@@ -137,25 +137,21 @@ fn draw_dashboard(frame: &mut Frame, app: &App, area: Rect, now_unix: i64) {
 
     draw_matchday_banner(frame, app, rows[0], now_unix);
 
+    let table_comps = app.table_competitions();
+    let visible_count = table_comps.len().clamp(1, 3);
+    let pct = (100 / visible_count) as u16;
+    let constraints: Vec<Constraint> = (0..visible_count)
+        .map(|_| Constraint::Percentage(pct))
+        .collect();
     let cards = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .constraints(constraints)
         .split(rows[1]);
 
-    draw_standings_card(
-        frame,
-        " Premier League [1] ",
-        app.premier_league.as_ref(),
-        &app.config.team,
-        cards[0],
-    );
-    draw_standings_card(
-        frame,
-        " Champions League [2] ",
-        app.champions_league.as_ref(),
-        &app.config.team,
-        cards[1],
-    );
+    for (idx, comp) in table_comps.iter().take(visible_count).enumerate() {
+        let title = format!(" {} [{}] ", comp.title(), idx + 1);
+        draw_standings_card(frame, &title, app.table_for(comp), &app.config.team, cards[idx]);
+    }
 
     draw_news_panel(frame, app, rows[2], now_unix);
 }
@@ -186,10 +182,7 @@ fn draw_matchday_banner(frame: &mut Frame, app: &App, area: Rect, now_unix: i64)
 
     let mut spans: Vec<Span<'static>> = Vec::new();
     if let Some(ref live) = md.live {
-        let comp_tag = match live.competition {
-            Competition::PremierLeague => "PL",
-            Competition::ChampionsLeague => "UCL",
-        };
+        let comp_tag = live.competition.short_tag();
         spans.push(Span::styled(
             format!("● LIVE {} ", live.clock),
             Style::default()
@@ -219,10 +212,7 @@ fn draw_matchday_banner(frame: &mut Frame, app: &App, area: Rect, now_unix: i64)
             spans.push(Span::styled(notes.join(", "), Style::default().fg(Color::White)));
         }
     } else if let Some(ref next) = md.next_fixture {
-        let comp_tag = match next.competition {
-            Competition::PremierLeague => "PL",
-            Competition::ChampionsLeague => "UCL",
-        };
+        let comp_tag = next.competition.short_tag();
         let when = format_local_kickoff(next.kickoff_unix);
         let countdown = format_countdown(next.kickoff_unix, now_unix);
         spans.push(Span::styled("Next: ", Style::default().fg(Color::Cyan)));
@@ -579,24 +569,29 @@ fn draw_news_panel(frame: &mut Frame, app: &App, area: Rect, now_unix: i64) {
     }
 }
 
-fn rank_zone_color(comp: Competition, rank: u32) -> Color {
-    match comp {
-        Competition::PremierLeague => match rank {
-            1..=4 => Color::Green,
-            5 => Color::Blue,
-            18..=20 => Color::Red,
-            _ => Color::Reset,
-        },
-        Competition::ChampionsLeague => match rank {
+fn rank_zone_color(comp: &Competition, rank: u32) -> Color {
+    match comp.slug() {
+        "uefa.champions" | "uefa.europa" | "uefa.europa.conf" => match rank {
             1..=8 => Color::Green,
             9..=24 => Color::Cyan,
             25.. => Color::Red,
             _ => Color::Reset,
         },
+        "eng.w.1" => match rank {
+            1..=3 => Color::Green,
+            12.. => Color::Red,
+            _ => Color::Reset,
+        },
+        _ => match rank {
+            1..=4 => Color::Green,
+            5 => Color::Blue,
+            18..=20 => Color::Red,
+            _ => Color::Reset,
+        },
     }
 }
 
-fn draw_full_table(frame: &mut Frame, app: &App, comp: Competition, area: Rect) {
+fn draw_full_table(frame: &mut Frame, app: &App, comp: &Competition, area: Rect) {
     let title = format!(" {} — [Esc] Back to Dashboard ", comp.title());
     let block = Block::default()
         .title(title)
@@ -867,33 +862,36 @@ mod tests {
 
     #[test]
     fn rank_zone_colors_match_competition_rules() {
-        assert_eq!(rank_zone_color(Competition::PremierLeague, 1), Color::Green);
-        assert_eq!(rank_zone_color(Competition::PremierLeague, 4), Color::Green);
-        assert_eq!(rank_zone_color(Competition::PremierLeague, 5), Color::Blue);
-        assert_eq!(rank_zone_color(Competition::PremierLeague, 10), Color::Reset);
-        assert_eq!(rank_zone_color(Competition::PremierLeague, 18), Color::Red);
-        assert_eq!(rank_zone_color(Competition::PremierLeague, 20), Color::Red);
+        let pl = Competition::premier_league();
+        let ucl = Competition::champions_league();
+        assert_eq!(rank_zone_color(&pl, 1), Color::Green);
+        assert_eq!(rank_zone_color(&pl, 4), Color::Green);
+        assert_eq!(rank_zone_color(&pl, 5), Color::Blue);
+        assert_eq!(rank_zone_color(&pl, 10), Color::Reset);
+        assert_eq!(rank_zone_color(&pl, 18), Color::Red);
+        assert_eq!(rank_zone_color(&pl, 20), Color::Red);
 
-        assert_eq!(rank_zone_color(Competition::ChampionsLeague, 1), Color::Green);
-        assert_eq!(rank_zone_color(Competition::ChampionsLeague, 8), Color::Green);
-        assert_eq!(rank_zone_color(Competition::ChampionsLeague, 9), Color::Cyan);
-        assert_eq!(rank_zone_color(Competition::ChampionsLeague, 24), Color::Cyan);
-        assert_eq!(rank_zone_color(Competition::ChampionsLeague, 25), Color::Red);
+        assert_eq!(rank_zone_color(&ucl, 1), Color::Green);
+        assert_eq!(rank_zone_color(&ucl, 8), Color::Green);
+        assert_eq!(rank_zone_color(&ucl, 9), Color::Cyan);
+        assert_eq!(rank_zone_color(&ucl, 24), Color::Cyan);
+        assert_eq!(rank_zone_color(&ucl, 25), Color::Red);
     }
 
     #[test]
     fn draws_dashboard_full_table_and_team_picker_without_panicking() {
         let pl = CompetitionTable {
-            competition: Competition::PremierLeague,
+            competition: Competition::premier_league(),
             rows: vec![
                 sample_row(1, "Liverpool", "Liverpool", "LIV"),
                 sample_row(2, "Arsenal", "Arsenal", "ARS"),
                 sample_row(3, "Manchester City", "Man City", "MCI"),
             ],
         };
+        let mut tables = std::collections::BTreeMap::new();
+        tables.insert("eng.1".to_string(), pl);
         let cache = AppStateCache {
-            premier_league: Some(pl),
-            champions_league: None,
+            tables,
             matchday: None,
             articles: vec![NewsArticle {
                 id: "a1".to_string(),
@@ -923,7 +921,7 @@ mod tests {
         assert!(text.contains("⚠ UCL feed delayed"));
 
         // FullTable view
-        app.open_full_table(Competition::PremierLeague);
+        app.open_full_table(Competition::premier_league());
         terminal.draw(|f| draw(f, &app)).expect("draw full table");
         let table_text = buffer_text(&terminal);
         assert!(table_text.contains("Premier League"));

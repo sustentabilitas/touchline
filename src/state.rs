@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -13,8 +13,7 @@ use crate::standings::CompetitionTable;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppStateCache {
-    pub premier_league: Option<CompetitionTable>,
-    pub champions_league: Option<CompetitionTable>,
+    pub tables: BTreeMap<String, CompetitionTable>,
     pub matchday: Option<MatchdayInfo>,
     pub articles: Vec<NewsArticle>,
     pub last_updated_unix: Option<i64>,
@@ -51,8 +50,7 @@ mod tests {
         let missing_path = dir.path().join("missing.json");
 
         let state = load_state(&missing_path);
-        assert!(state.premier_league.is_none());
-        assert!(state.champions_league.is_none());
+        assert!(state.tables.is_empty());
         assert!(state.articles.is_empty());
         assert!(state.last_updated_unix.is_none());
         assert!(state.read_article_ids.is_empty());
@@ -61,8 +59,7 @@ mod tests {
         fs::write(&corrupt_path, "{ not valid json").expect("write corrupt state");
 
         let state = load_state(&corrupt_path);
-        assert!(state.premier_league.is_none());
-        assert!(state.champions_league.is_none());
+        assert!(state.tables.is_empty());
         assert!(state.articles.is_empty());
         assert!(state.last_updated_unix.is_none());
         assert!(state.read_article_ids.is_empty());
@@ -78,8 +75,7 @@ mod tests {
         read_ids.insert("article-2".to_string());
 
         let original = AppStateCache {
-            premier_league: None,
-            champions_league: None,
+            tables: BTreeMap::new(),
             matchday: None,
             articles: Vec::new(),
             last_updated_unix: Some(1_735_000_000),

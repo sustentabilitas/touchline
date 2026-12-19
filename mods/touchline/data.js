@@ -4,6 +4,31 @@ import { fetchMatchday } from "./matchday.js";
 export const PL_URL = "https://site.api.espn.com/apis/v2/sports/soccer/eng.1/standings";
 export const UCL_URL = "https://site.api.espn.com/apis/v2/sports/soccer/uefa.champions/standings";
 
+export const DEFAULT_COMPETITIONS = ["eng.1", "uefa.champions"];
+
+const COMP_META = {
+  "eng.1": { title: "Premier League", tag: "PL", hasStandings: true },
+  "uefa.champions": { title: "Champions League", tag: "UCL", hasStandings: true },
+  "uefa.europa": { title: "Europa League", tag: "UEL", hasStandings: true },
+  "uefa.europa.conf": { title: "Conference League", tag: "UECL", hasStandings: true },
+  "eng.fa": { title: "FA Cup", tag: "FAC", hasStandings: false },
+  "eng.league_cup": { title: "Carabao Cup", tag: "EFL", hasStandings: false },
+  "eng.w.1": { title: "Women's Super League", tag: "WSL", hasStandings: true },
+  "esp.1": { title: "La Liga", tag: "LAL", hasStandings: true },
+  "ita.1": { title: "Serie A", tag: "SA", hasStandings: true },
+  "ger.1": { title: "Bundesliga", tag: "BUN", hasStandings: true },
+  "fra.1": { title: "Ligue 1", tag: "L1", hasStandings: true },
+};
+
+export function competitionMeta(slug) {
+  const s = String(slug ?? "").trim().toLowerCase();
+  return COMP_META[s] ?? { title: s, tag: s.toUpperCase(), hasStandings: true };
+}
+
+export function standingsUrl(slug) {
+  return `https://site.api.espn.com/apis/v2/sports/soccer/${slug}/standings`;
+}
+
 const CONFIG_KEY = "touchline:config";
 const CACHE_KEY = "touchline:cache";
 const READ_KEY = "touchline:readIds";
@@ -100,11 +125,21 @@ export function loadConfig() {
         team: parsed.team || "Arsenal",
         useDefaultFeeds: parsed.useDefaultFeeds ?? true,
         alertsEnabled: parsed.alertsEnabled ?? true,
+        competitions:
+          Array.isArray(parsed.competitions) && parsed.competitions.length
+            ? parsed.competitions
+            : [...DEFAULT_COMPETITIONS],
         customFeeds: Array.isArray(parsed.customFeeds) ? parsed.customFeeds : [],
       };
     }
   } catch {}
-  return { team: "Arsenal", useDefaultFeeds: true, alertsEnabled: true, customFeeds: [] };
+  return {
+    team: "Arsenal",
+    useDefaultFeeds: true,
+    alertsEnabled: true,
+    competitions: [...DEFAULT_COMPETITIONS],
+    customFeeds: [],
+  };
 }
 
 export function saveConfig(cfg) {
@@ -118,7 +153,7 @@ export function loadCache() {
     const raw = localStorage.getItem(CACHE_KEY);
     if (raw) return JSON.parse(raw);
   } catch {}
-  return { pl: null, ucl: null, matchday: null, articles: [], lastUpdated: null };
+  return { tables: {}, matchday: null, articles: [], lastUpdated: null };
 }
 
 export function saveCache(cache) {
@@ -141,30 +176,38 @@ export function saveReadIds(set) {
   } catch {}
 }
 
-export async function fetchAllData(config, existingPl, existingUcl) {
+export async function fetchAllData(config, existingTables = {}) {
   const warnings = [];
-  const fetchTable = async (comp, url) => {
-    try {
-      const res = await fetch(url);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return parseEspnStandings(comp, await res.json());
-    } catch {
-      warnings.push(`${comp} failed`);
-      return null;
-    }
-  };
+  const competitions =
+    Array.isArray(config.competitions) && config.competitions.length
+      ? config.competitions
+      : DEFAULT_COMPETITIONS;
+  const tableSlugs = competitions.filter((s) => competitionMeta(s).hasStandings);
 
-  const [pl, ucl] = await Promise.all([
-    fetchTable("PL", PL_URL),
-    fetchTable("UCL", UCL_URL),
-  ]);
+  const fetchedEntries = await Promise.all(
+    tableSlugs.map(async (slug) => {
+      const meta = competitionMeta(slug);
+      try {
+        const res = await fetch(standingsUrl(slug));
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return [slug, parseEspnStandings(meta.tag, await res.json())];
+      } catch {
+        warnings.push(`${meta.tag} failed`);
+        return [slug, existingTables?.[slug] ?? null];
+      }
+    })
+  );
 
-  const effectivePl = pl ?? existingPl;
-  const effectiveUcl = ucl ?? existingUcl;
+  const tables = { ...existingTables };
+  for (const [slug, table] of fetchedEntries) {
+    if (table) tables[slug] = table;
+  }
+
   const terms = [config.team];
   let teamId = "";
   let logoUrl = "";
-  for (const t of [effectivePl, effectiveUcl]) {
+  for (const slug of tableSlugs) {
+    const t = tables[slug];
     const idx = findTeamIndex(t, config.team);
     if (idx !== -1) {
       const r = t.rows[idx];
@@ -193,13 +236,12 @@ export async function fetchAllData(config, existingPl, existingUcl) {
         }
       })
     ),
-    fetchMatchday(teamId, config.team),
+    fetchMatchday(teamId, config.team, competitions),
   ]);
 
   const articles = mergeAndSortArticles(batches);
   return {
-    pl: effectivePl,
-    ucl: effectiveUcl,
+    tables,
     matchday,
     teamId,
     logoUrl,
