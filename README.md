@@ -1,29 +1,55 @@
 # Touchline
 
-Track your football club in the **Premier League** & **Champions League** with live **Team News** — available as both a **Herdr TUI Plugin** (Rust + Ratatui) and a native **Herdr App Mod** (GPUI).
-
-## Features
-
-- **Unified Dashboard**: Side-by-side Premier League and Champions League standings context around your club, plus a unified team news feed.
-- **Full Standings Views**: Expand either competition to view the full table with qualification and relegation zone coloring.
-- **Live Team News**: Aggregates BBC Sport, The Guardian, Sky Sports, and Google News RSS/Atom feeds (filtered to your club), plus custom RSS/Atom feeds.
-- **Read Tracking**: Unread indicators, per-article toggle, mark-all-read, and browser launch on click/Enter.
-- **Offline Cache**: Persists last fetched standings and articles locally.
+Track your football club in the **Premier League** and **UEFA Champions League** alongside live RSS/Atom team news with extracted article summaries — available as both a **Herdr TUI Plugin** (Rust + Ratatui) and a **Herdr App Mod** (native GPUI JS).
 
 ---
 
-## 1. Herdr TUI Plugin
+## Install from GitHub
 
-### Build & Link
+### Herdr TUI Plugin
+
+Requires `cargo` (Rust toolchain) on your machine so Herdr can compile the plugin during install:
 
 ```bash
-cargo build --release
-herdr plugin link .
+herdr plugin install sustentabilitas/touchline
 ```
 
-### Configuration (`config.toml`)
+Then open the dashboard overlay or quick popup:
 
-Located at `$HERDR_PLUGIN_CONFIG_DIR/config.toml` (or `~/.config/touchline/config.toml` when run standalone):
+```bash
+herdr plugin pane open --plugin sustentabilitas.touchline --entrypoint dashboard
+herdr plugin pane open --plugin sustentabilitas.touchline --entrypoint quick
+herdr plugin action invoke sustentabilitas.touchline.status
+```
+
+### Herdr App Mod
+
+Clone the repo and symlink `mods/touchline` into your Herdr App mods directory (or ask your Herdr agent to install `sustentabilitas/touchline` from the Herdr Gallery):
+
+```bash
+git clone https://github.com/sustentabilitas/touchline.git
+cd touchline
+./scripts/install-mod.sh
+herdr-app check ~/.config/herdr-app/mods/touchline
+```
+
+Then open the Herdr App command palette and run **Touchline: Football Tracker**.
+
+---
+
+## Local Development
+
+### Herdr TUI Plugin
+
+```bash
+cargo test
+cargo build --release
+herdr plugin link .
+herdr plugin action list --plugin sustentabilitas.touchline
+herdr plugin action invoke sustentabilitas.touchline.status
+```
+
+**Configuration** (`$(herdr plugin config-dir sustentabilitas.touchline)/config.toml`):
 
 ```toml
 team = "Arsenal"
@@ -31,59 +57,23 @@ refresh_interval_secs = 300
 use_default_feeds = true
 
 [[feeds]]
-name = "Arseblog News"
-url = "https://arseblog.news/feed/"
+name = "Arseblog"
+url = "https://arseblog.com/feed/"
 filter_by_team = false
 ```
 
-### Panes & Actions
+**Keybindings:**
+- `1` / `2`: Full Premier League / Champions League table (`Esc` / `0` to return)
+- `j` / `k` or `↑` / `↓`: Navigate news (or table rows)
+- `Enter` / `o`: Open article in browser and mark read
+- `m` / `M`: Toggle read / mark all read
+- `t`: Switch club
+- `r`: Refresh standings & feeds
+- `q`: Quit
 
-Defined in `herdr-plugin.toml`:
-
-- **Panes**
-  - `dashboard` (overlay): Full Touchline TUI (`target/release/touchline tui`)
-  - `quick` (popup, 80%×75%): Quick-glance Touchline TUI (`target/release/touchline tui`)
-- **Actions**
-  - `open`: Open Touchline dashboard (`target/release/touchline open`)
-  - `quick`: Quick-glance Touchline popup (`target/release/touchline quick`)
-  - `status`: Print club standings & unread news count (`target/release/touchline status`)
-
----
-
-## 2. Herdr App Mod
-
-### Validate
+### Herdr App Mod
 
 ```bash
-herdr-app check ./mod
-```
-
-### Install
-
-Symlinks `./mod` into `~/.config/herdr-app/mods/touchline`:
-
-```bash
-./scripts/install-mod.sh
-```
-
-### Usage
-
-Open the Herdr App command palette and search for:
-
-- **`Touchline: Football Tracker`** (`mod.open` with `{ "name": "touchline" }`)
-
-Inside the overlay:
-- Click **`Club: <team>`** to switch your tracked club inline.
-- Click **`+ Feed`** to add a custom RSS/Atom feed URL.
-- Click either standings card to expand the full Premier League or Champions League table.
-- Click any news headline to mark it read and open it in your browser, or click its unread dot (`●`/`○`) to toggle read state.
-
----
-
-## Development & Tests
-
-```bash
-cargo test
-node --test mod/data.test.mjs
-herdr-app check ./mod
+node --test mods/touchline/data.test.mjs
+herdr-app check ./mods/touchline
 ```

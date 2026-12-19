@@ -115,9 +115,79 @@ fn strip_html(input: &str) -> String {
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
         .replace("&apos;", "'")
-        .replace("&nbsp;", " ");
+        .replace("&nbsp;", " ")
+        .replace("&rsquo;", "'")
+        .replace("&lsquo;", "'")
+        .replace("&rdquo;", "\"")
+        .replace("&ldquo;", "\"")
+        .replace("&mdash;", "—")
+        .replace("&ndash;", "–")
+        .replace("&hellip;", "…");
 
     decoded.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn excerpt(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let slice: String = trimmed.chars().take(max_chars).collect();
+    if let Some(pos) = slice.rfind(['.', '!', '?']) {
+        if pos > max_chars / 2 {
+            return slice[..=pos].trim().to_string();
+        }
+    }
+    if let Some(pos) = slice.rfind(' ') {
+        if pos > max_chars / 2 {
+            return format!("{}…", slice[..pos].trim_end_matches([',', ';', ':', '-', ' ']));
+        }
+    }
+    format!("{}…", slice.trim_end())
+}
+
+fn split_google_news_source(source_name: &str, title: &str) -> (String, String) {
+    if source_name == "Google News" {
+        if let Some((headline, publisher)) = title.rsplit_once(" - ") {
+            let h = headline.trim();
+            let p = publisher.trim();
+            if !h.is_empty() && !p.is_empty() && p.len() <= 40 {
+                return (p.to_string(), h.to_string());
+            }
+        }
+    }
+    (source_name.to_string(), title.to_string())
+}
+
+fn build_summary(title: &str, summary_raw: Option<&str>, content_raw: Option<&str>) -> String {
+    let norm_title = normalize_title(title);
+    for candidate in [summary_raw, content_raw].into_iter().flatten() {
+        let cleaned = strip_html(candidate);
+        if cleaned.is_empty() {
+            continue;
+        }
+        let norm_clean = normalize_title(&cleaned);
+        // Skip summaries that only repeat the headline (common in Google News RSS)
+        if norm_clean == norm_title
+            || (norm_clean.starts_with(&norm_title)
+                && norm_clean.len() <= norm_title.len() + 45)
+        {
+            continue;
+        }
+        // Strip leading headline repetition if followed by real body text
+        let body = if cleaned
+            .to_lowercase()
+            .starts_with(&title.to_lowercase())
+        {
+            cleaned[title.len()..].trim_start_matches([' ', '-', ':', '—', '–', '.'])
+        } else {
+            cleaned.as_str()
+        };
+        if !body.is_empty() {
+            return excerpt(body, 280);
+        }
+    }
+    String::new()
 }
 
 fn normalize_url(url: &str) -> String {
@@ -160,18 +230,15 @@ pub fn parse_feed_bytes(
             .as_ref()
             .map(|t| t.content.as_str())
             .unwrap_or_default();
-        let title = strip_html(raw_title);
-        if title.is_empty() {
+        let cleaned_title = strip_html(raw_title);
+        if cleaned_title.is_empty() {
             continue;
         }
+        let (resolved_source, title) = split_google_news_source(source_name, &cleaned_title);
 
-        let raw_summary = entry
-            .summary
-            .as_ref()
-            .map(|s| s.content.as_str())
-            .or_else(|| entry.content.as_ref().and_then(|c| c.body.as_deref()))
-            .unwrap_or_default();
-        let summary = strip_html(raw_summary);
+        let summary_raw = entry.summary.as_ref().map(|s| s.content.as_str());
+        let content_raw = entry.content.as_ref().and_then(|c| c.body.as_deref());
+        let summary = build_summary(&title, summary_raw, content_raw);
 
         if filter_by_team && !matches_team_terms(&title, &summary, team_terms) {
             continue;
@@ -206,7 +273,7 @@ pub fn parse_feed_bytes(
             id,
             title,
             url,
-            source: source_name.to_string(),
+            source: resolved_source,
             summary,
             published_unix,
         });
@@ -371,5 +438,27 @@ mod tests {
         );
         assert_eq!(merged[1].title, "Arsenal seal dramatic late win");
         assert!(merged[0].published_unix > merged[1].published_unix);
+    }
+
+    #[test]
+    fn extracts_clean_summaries_and_google_news_publisher() {
+        let gnews = r#"<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Google News</title>
+  <item>
+    <title>Arsenal eye winter midfielder signing - The Athletic</title>
+    <link>https://news.google.com/articles/1</link>
+    <description>&lt;a href="https://news.google.com/articles/1"&gt;Arsenal eye winter midfielder signing - The Athletic&lt;/a&gt;&amp;nbsp;&amp;nbsp;&lt;font&gt;The Athletic&lt;/font&gt;</description>
+  </item>
+</channel></rss>"#;
+        let items = parse_feed_bytes("Google News", gnews.as_bytes(), false, &[]).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].source, "The Athletic");
+        assert_eq!(items[0].title, "Arsenal eye winter midfielder signing");
+        assert_eq!(items[0].summary, "");
+
+        let long = "Arsenal dominated possession from the opening whistle. ".repeat(10);
+        let ex = excerpt(&long, 120);
+        assert!(ex.len() <= 124);
+        assert!(ex.ends_with('.') || ex.ends_with('…'));
     }
 }

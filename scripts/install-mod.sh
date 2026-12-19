@@ -2,7 +2,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MOD_SRC="$REPO_ROOT/mod"
+MOD_SRC="$REPO_ROOT/mods/touchline"
 MODS_DIR="${HERDR_APP_HOME:-$HOME/.config/herdr-app}/mods"
 MOD_DEST="$MODS_DIR/touchline"
 

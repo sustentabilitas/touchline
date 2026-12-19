@@ -3,7 +3,7 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Block, Borders, Cell, Clear, List, ListItem, ListState, Paragraph, Row, Table, TableState,
+    Block, Borders, Cell, Clear, List, ListItem, ListState, Paragraph, Row, Table, TableState, Wrap,
 };
 use ratatui::Frame;
 
@@ -246,7 +246,7 @@ fn draw_news_panel(frame: &mut Frame, app: &App, area: Rect, now_unix: i64) {
 
     let sections = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Min(3), Constraint::Length(3)])
+        .constraints([Constraint::Min(3), Constraint::Length(6)])
         .split(inner);
 
     let list_area = sections[0];
@@ -323,17 +323,23 @@ fn draw_news_panel(frame: &mut Frame, app: &App, area: Rect, now_unix: i64) {
         frame.render_stateful_widget(list, list_area, &mut list_state);
     }
 
-    // 3-line bottom preview strip with top border
+    // Multi-line summary preview panel with top border
     let preview_block = Block::default()
+        .title(" Summary ")
         .borders(Borders::TOP)
         .border_style(Style::default().fg(Color::DarkGray));
     let preview_inner = preview_block.inner(preview_area);
     frame.render_widget(preview_block, preview_area);
 
     let max_preview_chars = preview_inner.width as usize;
-    let preview_lines = if let Some(article) = app.selected_article() {
+    let preview_splits = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(1), Constraint::Length(1)])
+        .split(preview_inner);
+
+    if let Some(article) = app.selected_article() {
         let summary_text = if article.summary.trim().is_empty() {
-            "No summary available."
+            "No summary provided by feed — press [Enter] to read full article."
         } else {
             article.summary.as_str()
         };
@@ -343,21 +349,28 @@ fn draw_news_panel(frame: &mut Frame, app: &App, area: Rect, now_unix: i64) {
             article.url.as_str()
         };
 
-        vec![
-            Line::from(Span::raw(truncate(summary_text, max_preview_chars))),
-            Line::from(Span::styled(
+        frame.render_widget(
+            Paragraph::new(summary_text)
+                .style(Style::default().fg(Color::Gray))
+                .wrap(Wrap { trim: true }),
+            preview_splits[0],
+        );
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
                 truncate(url_text, max_preview_chars),
                 Style::default().fg(Color::Blue),
-            )),
-        ]
+            ))),
+            preview_splits[1],
+        );
     } else {
-        vec![Line::from(Span::styled(
-            "Select an article to preview",
-            Style::default().fg(Color::DarkGray),
-        ))]
-    };
-
-    frame.render_widget(Paragraph::new(preview_lines), preview_inner);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "Select an article to preview its summary",
+                Style::default().fg(Color::DarkGray),
+            ))),
+            preview_inner,
+        );
+    }
 }
 
 fn rank_zone_color(comp: Competition, rank: u32) -> Color {

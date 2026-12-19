@@ -546,14 +546,14 @@ export default class Touchline extends View {
       articles.forEach((article, i) => {
         const unread = !this.readIds.has(article.id);
         const age = relativeAge(article.publishedUnix);
+        const hasSummary = Boolean(article.summary && article.summary.trim());
         list = list.child(
-          h_flex()
+          v_flex()
             .id(`tl-news-${i}`)
             .w_full()
             .px(8)
             .py(6)
-            .gap(8)
-            .items_center()
+            .gap(3)
             .rounded(6)
             .cursor_pointer()
             .hover((s) => s.bg(t.raised))
@@ -562,35 +562,50 @@ export default class Touchline extends View {
               openUrl(article.url);
             })
             .child(
-              div()
-                .id(`tl-news-dot-${i}`)
-                .w(16)
-                .text_size(12)
-                .text_color(unread ? t.accent : t.dim)
-                .cursor_pointer()
-                .on_click((_e, cx) => {
-                  cx.stop_propagation();
-                  this.toggleRead(article.id, cx);
-                })
-                .child(unread ? "●" : "○")
+              h_flex()
+                .w_full()
+                .gap(8)
+                .items_center()
+                .child(
+                  div()
+                    .id(`tl-news-dot-${i}`)
+                    .w(16)
+                    .text_size(12)
+                    .text_color(unread ? t.accent : t.dim)
+                    .cursor_pointer()
+                    .on_click((_e, cx) => {
+                      cx.stop_propagation();
+                      this.toggleRead(article.id, cx);
+                    })
+                    .child(unread ? "●" : "○")
+                )
+                .child(
+                  div()
+                    .flex_1()
+                    .min_w(0)
+                    .text_size(12)
+                    .text_color(unread ? t.foreground : t.dim)
+                    .when(unread, (el) => el.font_medium())
+                    .child(truncate(article.title, 76))
+                )
+                .child(
+                  div()
+                    .text_size(10.5)
+                    .text_color(t.accent)
+                    .child(`[${article.source}]`)
+                )
+                .when(Boolean(age), (el) =>
+                  el.child(div().w(44).text_size(10.5).text_color(t.dim).child(age))
+                )
             )
-            .child(
-              div()
-                .flex_1()
-                .min_w(0)
-                .text_size(12)
-                .text_color(unread ? t.foreground : t.dim)
-                .when(unread, (el) => el.font_medium())
-                .child(truncate(article.title, 76))
-            )
-            .child(
-              div()
-                .text_size(10.5)
-                .text_color(t.accent)
-                .child(`[${article.source}]`)
-            )
-            .when(Boolean(age), (el) =>
-              el.child(div().w(44).text_size(10.5).text_color(t.dim).child(age))
+            .when(hasSummary, (el) =>
+              el.child(
+                div()
+                  .pl(24)
+                  .text_size(11)
+                  .text_color(t.muted)
+                  .child(truncate(article.summary, 150))
+              )
             )
         );
       });
