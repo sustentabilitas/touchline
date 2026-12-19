@@ -3,5 +3,6 @@ pub mod config;
 pub mod news;
 pub mod standings;
 pub mod state;
+pub mod ui;
 
 pub const PLUGIN_ID: &str = "sustentabilitas.touchline";
