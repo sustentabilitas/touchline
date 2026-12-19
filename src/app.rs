@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashSet};
+use tap::{Pipe, Tap};
 
 use crate::config::Config;
 use crate::news::NewsArticle;
@@ -127,64 +128,48 @@ impl App {
     }
 
     pub fn team_terms(&self) -> Vec<String> {
-        let mut terms = Vec::new();
         let mut seen = HashSet::new();
-
-        let mut push_unique = |term: &str| {
-            let trimmed = term.trim();
-            if !trimmed.is_empty() && seen.insert(trimmed.to_lowercase()) {
-                terms.push(trimmed.to_string());
-            }
-        };
-
-        push_unique(&self.config.team);
-
-        for table in [&self.premier_league, &self.champions_league]
-            .into_iter()
-            .flatten()
-        {
-            if let Some(row) = table.find_team(&self.config.team) {
-                push_unique(&row.short_name);
-                push_unique(&row.name);
-            }
-        }
-
-        terms
+        std::iter::once(self.config.team.as_str())
+            .chain(
+                [&self.premier_league, &self.champions_league]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|table| table.find_team(&self.config.team))
+                    .flat_map(|row| [row.short_name.as_str(), row.name.as_str()]),
+            )
+            .map(str::trim)
+            .filter(|term| !term.is_empty() && seen.insert(term.to_lowercase()))
+            .map(str::to_string)
+            .collect()
     }
 
     pub fn filtered_picker_teams(&self) -> Vec<String> {
-        let mut unique_names: BTreeMap<String, String> = BTreeMap::new();
+        let needle = self.team_query.trim().to_lowercase();
 
-        for table in [&self.premier_league, &self.champions_league]
+        [&self.premier_league, &self.champions_league]
             .into_iter()
             .flatten()
-        {
-            for row in &table.rows {
-                let name = row.name.trim();
-                if !name.is_empty() {
-                    unique_names
-                        .entry(name.to_lowercase())
-                        .or_insert_with(|| name.to_string());
-                }
-            }
-        }
-
-        if unique_names.is_empty() {
-            for &name in FALLBACK_TEAMS {
-                unique_names
-                    .entry(name.to_lowercase())
+            .flat_map(|table| table.rows.iter().map(|row| row.name.trim()))
+            .filter(|name| !name.is_empty())
+            .fold(BTreeMap::<String, String>::new(), |mut acc, name| {
+                acc.entry(name.to_lowercase())
                     .or_insert_with(|| name.to_string());
-            }
-        }
-
-        let needle = self.team_query.trim().to_lowercase();
-        let mut teams: Vec<String> = unique_names
+                acc
+            })
+            .pipe(|names| {
+                if names.is_empty() {
+                    FALLBACK_TEAMS
+                        .iter()
+                        .map(|&name| (name.to_lowercase(), name.to_string()))
+                        .collect()
+                } else {
+                    names
+                }
+            })
             .into_values()
             .filter(|name| needle.is_empty() || name.to_lowercase().contains(&needle))
-            .collect();
-
-        teams.sort_by_key(|name| name.to_lowercase());
-        teams
+            .collect::<Vec<_>>()
+            .tap_mut(|teams| teams.sort_by_key(|name| name.to_lowercase()))
     }
 
     pub fn move_down(&mut self) {
