@@ -1,4 +1,5 @@
 import { parseFeedXml, mergeAndSortArticles } from "./rss.js";
+import { fetchMatchday } from "./matchday.js";
 
 export const PL_URL = "https://site.api.espn.com/apis/v2/sports/soccer/eng.1/standings";
 export const UCL_URL = "https://site.api.espn.com/apis/v2/sports/soccer/uefa.champions/standings";
@@ -38,6 +39,7 @@ export function parseEspnStandings(competition, json) {
       };
       const rank = statNum("rank") || idx + 1;
       rows.push({
+        teamId: String(team.id ?? ""),
         rank,
         name: team.displayName ?? "Unknown",
         shortName: team.shortDisplayName ?? team.displayName ?? "Unknown",
@@ -114,7 +116,7 @@ export function loadCache() {
     const raw = localStorage.getItem(CACHE_KEY);
     if (raw) return JSON.parse(raw);
   } catch {}
-  return { pl: null, ucl: null, articles: [], lastUpdated: null };
+  return { pl: null, ucl: null, matchday: null, articles: [], lastUpdated: null };
 }
 
 export function saveCache(cache) {
@@ -158,10 +160,12 @@ export async function fetchAllData(config, existingPl, existingUcl) {
   const effectivePl = pl ?? existingPl;
   const effectiveUcl = ucl ?? existingUcl;
   const terms = [config.team];
+  let teamId = "";
   for (const t of [effectivePl, effectiveUcl]) {
     const idx = findTeamIndex(t, config.team);
     if (idx !== -1) {
       const r = t.rows[idx];
+      if (!teamId && r.teamId) teamId = r.teamId;
       if (!terms.some((x) => x.toLowerCase() === r.shortName.toLowerCase())) terms.push(r.shortName);
       if (!terms.some((x) => x.toLowerCase() === r.name.toLowerCase())) terms.push(r.name);
     }
@@ -172,23 +176,27 @@ export async function fetchAllData(config, existingPl, existingUcl) {
     ...(config.customFeeds ?? []),
   ];
 
-  const batches = await Promise.all(
-    feeds.map(async (f) => {
-      try {
-        const res = await fetch(f.url);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return parseFeedXml(f.name, await res.text(), Boolean(f.filterByTeam), terms);
-      } catch {
-        warnings.push(`${f.name} failed`);
-        return [];
-      }
-    })
-  );
+  const [batches, matchday] = await Promise.all([
+    Promise.all(
+      feeds.map(async (f) => {
+        try {
+          const res = await fetch(f.url);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          return parseFeedXml(f.name, await res.text(), Boolean(f.filterByTeam), terms);
+        } catch {
+          warnings.push(`${f.name} failed`);
+          return [];
+        }
+      })
+    ),
+    fetchMatchday(teamId, config.team),
+  ]);
 
   const articles = mergeAndSortArticles(batches);
   return {
     pl: effectivePl,
     ucl: effectiveUcl,
+    matchday,
     articles,
     warnings,
     lastUpdated: Math.floor(Date.now() / 1000),

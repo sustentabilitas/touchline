@@ -10,6 +10,7 @@
 ## Why you'd want it
 
 - **Zero-config standings, two competitions.** Fetches live **Premier League** and **UEFA Champions League** tables directly from ESPN's public endpoints — no API keys, no account setup.
+- **Live matchday banner, form & line-ups.** Shows live scores with goal scorers/red cards (auto-polling every 45s during matches), countdown to your club's next PL/UCL fixture, a 5-match `W`/`D`/`L` form strip, and full Starting XI + formation + substitutes (`[3]` in the TUI or `Line-ups` in Herdr App).
 - **At-a-glance dashboard + full tables.** See your club's rank, points, W/D/L record, goal difference, and immediate table neighbors side-by-side. Press `1` or `2` (or click a card in Herdr App) to expand the full 20-team PL or 36-team UCL table with qualification and relegation zone colors.
 - **Team news with real summaries, not just headlines.** Subscribes automatically to BBC Sport, The Guardian, Sky Sports (filtered to your club), and Google News (with publisher extraction), plus any custom RSS/Atom feeds you add. Extracts clean multi-line article summaries, tracks read/unread state, and opens full articles in your browser.
 - **Instant startup, resilient offline.** Uses stale-while-revalidate caching so the dashboard opens immediately with your last snapshot while refreshing standings and feeds concurrently in the background.
@@ -23,6 +24,7 @@ These are the main keys in the **Herdr TUI** dashboard:
 | Key | Does |
 | --- | --- |
 | `1` / `2` | Expand the full **Premier League** (20 teams) or **Champions League** (36 teams) table |
+| `3` | Open side-by-side **Line-ups** (Starting XI, formation & substitutes) |
 | `Esc` / `0` | Return to the unified dashboard |
 | `j` / `k` or `↑` / `↓` | Move through team news (or scroll rows in full-table views) |
 | `Enter` / `o` | Open the selected article in your default browser and mark it read |

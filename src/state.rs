@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use tap::Pipe;
 
+use crate::matchday::MatchdayInfo;
 use crate::news::NewsArticle;
 use crate::standings::CompetitionTable;
 
@@ -14,6 +15,7 @@ use crate::standings::CompetitionTable;
 pub struct AppStateCache {
     pub premier_league: Option<CompetitionTable>,
     pub champions_league: Option<CompetitionTable>,
+    pub matchday: Option<MatchdayInfo>,
     pub articles: Vec<NewsArticle>,
     pub last_updated_unix: Option<i64>,
     pub read_article_ids: HashSet<String>,
@@ -78,6 +80,7 @@ mod tests {
         let original = AppStateCache {
             premier_league: None,
             champions_league: None,
+            matchday: None,
             articles: Vec::new(),
             last_updated_unix: Some(1_735_000_000),
             read_article_ids: read_ids.clone(),

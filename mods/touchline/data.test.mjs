@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { parseFeedXml, mergeAndSortArticles, relativeAge } from "./rss.js";
 import { parseEspnStandings, findTeamIndex, contextRows } from "./data.js";
+import { parseLiveMatch, parseCompletedSchedule, parseLineups } from "./matchday.js";
 
 test("parses RSS 2.0 and Atom feeds with CDATA, HTML stripping, team filtering, and deduplication", () => {
   const rss = `<rss><channel>
@@ -81,4 +82,60 @@ test("parses ESPN JSON standings, matches team variants, and resolves club conte
   const ctxMissing = contextRows(table, "Spurs", 2);
   assert.deepEqual(ctxMissing.map((c) => c.row.abbr), ["ARS", "MCI"]);
   assert.equal(ctxMissing.every((c) => !c.isClub), true);
+});
+
+test("parses live match, recent form, and match lineups", () => {
+  const liveJson = {
+    events: [{
+      id: "401",
+      date: "2026-12-19T15:00Z",
+      competitions: [{
+        status: { type: { state: "in", shortDetail: "67'" } },
+        competitors: [
+          { homeAway: "home", team: { id: "359", displayName: "Arsenal", shortDisplayName: "Arsenal" }, score: "2" },
+          { homeAway: "away", team: { id: "360", displayName: "Manchester United", shortDisplayName: "Man Utd" }, score: "1" },
+        ],
+        details: [
+          { scoringPlay: true, redCard: false, clock: { displayValue: "23'" }, athletesInvolved: [{ shortName: "B. Saka" }] },
+        ],
+      }],
+    }],
+  };
+  const live = parseLiveMatch("PL", liveJson, "359", "Arsenal");
+  assert.equal(live.clock, "67'");
+  assert.equal(live.homeScore, 2);
+  assert.equal(live.events[0].player, "B. Saka");
+
+  const schedJson = {
+    events: [{
+      id: "500",
+      date: "2026-12-13T14:00Z",
+      competitions: [{
+        status: { type: { state: "post" } },
+        competitors: [
+          { homeAway: "home", team: { id: "359", shortDisplayName: "Arsenal" }, score: { displayValue: "4" } },
+          { homeAway: "away", team: { id: "349", shortDisplayName: "Bournemouth" }, score: { displayValue: "1" } },
+        ],
+      }],
+    }],
+  };
+  const form = parseCompletedSchedule("PL", schedJson, "359", "Arsenal");
+  assert.equal(form.length, 1);
+  assert.equal(form[0].result, "W");
+
+  const summaryJson = {
+    rosters: [{
+      homeAway: "home",
+      formation: "4-3-3",
+      team: { id: "359", displayName: "Arsenal" },
+      roster: [
+        { starter: true, jersey: "22", athlete: { shortName: "D. Raya" }, position: { abbreviation: "G" } },
+        { starter: false, jersey: "19", athlete: { shortName: "L. Trossard" }, position: { abbreviation: "F" } },
+      ],
+    }],
+  };
+  const lineups = parseLineups("PL", "500", "Last Match Line-ups", summaryJson);
+  assert.equal(lineups.teams[0].formation, "4-3-3");
+  assert.equal(lineups.teams[0].starters.length, 1);
+  assert.equal(lineups.teams[0].substitutes.length, 1);
 });

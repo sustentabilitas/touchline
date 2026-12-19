@@ -1,0 +1,699 @@
+use anyhow::{Context, Result};
+use chrono::{DateTime, Local, Utc};
+use serde::{Deserialize, Serialize};
+use tap::{Pipe, Tap};
+
+use crate::standings::Competition;
+
+pub fn scoreboard_url(comp: Competition) -> &'static str {
+    match comp {
+        Competition::PremierLeague => {
+            "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/scoreboard"
+        }
+        Competition::ChampionsLeague => {
+            "https://site.api.espn.com/apis/site/v2/sports/soccer/uefa.champions/scoreboard"
+        }
+    }
+}
+
+pub fn schedule_url(comp: Competition, team_id: &str, upcoming: bool) -> String {
+    let slug = match comp {
+        Competition::PremierLeague => "eng.1",
+        Competition::ChampionsLeague => "uefa.champions",
+    };
+    let suffix = if upcoming { "?fixture=true" } else { "" };
+    format!("https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/teams/{team_id}/schedule{suffix}")
+}
+
+pub fn summary_url(comp: Competition, event_id: &str) -> String {
+    let slug = match comp {
+        Competition::PremierLeague => "eng.1",
+        Competition::ChampionsLeague => "uefa.champions",
+    };
+    format!("https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/summary?event={event_id}")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FormResult {
+    Win,
+    Draw,
+    Loss,
+}
+
+impl FormResult {
+    pub fn letter(&self) -> &'static str {
+        match self {
+            Self::Win => "W",
+            Self::Draw => "D",
+            Self::Loss => "L",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MatchEventNote {
+    pub minute: String,
+    pub player: String,
+    pub is_red_card: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveMatch {
+    pub event_id: String,
+    pub competition: Competition,
+    pub clock: String,
+    pub home_team: String,
+    pub away_team: String,
+    pub home_score: u32,
+    pub away_score: u32,
+    pub events: Vec<MatchEventNote>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpcomingFixture {
+    pub event_id: String,
+    pub competition: Competition,
+    pub kickoff_unix: i64,
+    pub home_team: String,
+    pub away_team: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompletedMatch {
+    pub event_id: String,
+    pub competition: Competition,
+    pub date_unix: i64,
+    pub opponent: String,
+    pub team_score: u32,
+    pub opponent_score: u32,
+    pub result: FormResult,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineupPlayer {
+    pub jersey: String,
+    pub name: String,
+    pub position: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamLineup {
+    pub team_id: String,
+    pub team_name: String,
+    pub home_away: String,
+    pub formation: String,
+    pub starters: Vec<LineupPlayer>,
+    pub substitutes: Vec<LineupPlayer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MatchLineups {
+    pub event_id: String,
+    pub competition: Competition,
+    pub label: String,
+    pub teams: Vec<TeamLineup>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MatchdayInfo {
+    pub live: Option<LiveMatch>,
+    pub next_fixture: Option<UpcomingFixture>,
+    pub recent_form: Vec<CompletedMatch>,
+    pub lineups: Option<MatchLineups>,
+}
+
+impl MatchdayInfo {
+    pub fn is_live(&self) -> bool {
+        self.live.is_some()
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct EspnEventsResponse {
+    #[serde(default)]
+    events: Vec<EspnEvent>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EspnEvent {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    date: String,
+    #[serde(default)]
+    competitions: Vec<EspnCompetition>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EspnCompetition {
+    #[serde(default)]
+    competitors: Vec<EspnCompetitor>,
+    #[serde(default)]
+    status: Option<EspnStatus>,
+    #[serde(default)]
+    details: Vec<EspnDetail>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EspnCompetitor {
+    #[serde(rename = "homeAway", default)]
+    home_away: String,
+    #[serde(default)]
+    team: EspnTeamBrief,
+    #[serde(default)]
+    score: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct EspnTeamBrief {
+    #[serde(default)]
+    id: String,
+    #[serde(rename = "displayName", default)]
+    display_name: String,
+    #[serde(rename = "shortDisplayName", default)]
+    short_display_name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EspnStatus {
+    #[serde(rename = "type", default)]
+    kind: Option<EspnStatusType>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EspnStatusType {
+    #[serde(default)]
+    state: String,
+    #[serde(rename = "shortDetail", default)]
+    short_detail: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct EspnDetail {
+    #[serde(rename = "scoringPlay", default)]
+    scoring_play: bool,
+    #[serde(rename = "redCard", default)]
+    red_card: bool,
+    #[serde(default)]
+    clock: Option<EspnClock>,
+    #[serde(rename = "athletesInvolved", default)]
+    athletes_involved: Vec<EspnAthlete>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EspnClock {
+    #[serde(rename = "displayValue", default)]
+    display_value: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct EspnAthlete {
+    #[serde(rename = "shortName", default)]
+    short_name: String,
+    #[serde(rename = "displayName", default)]
+    display_name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct EspnSummaryResponse {
+    #[serde(default)]
+    rosters: Vec<EspnRoster>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EspnRoster {
+    #[serde(rename = "homeAway", default)]
+    home_away: String,
+    #[serde(default)]
+    formation: Option<String>,
+    #[serde(default)]
+    team: EspnTeamBrief,
+    #[serde(default)]
+    roster: Vec<EspnRosterEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EspnRosterEntry {
+    #[serde(default)]
+    starter: bool,
+    #[serde(default)]
+    jersey: Option<String>,
+    #[serde(default)]
+    athlete: Option<EspnAthlete>,
+    #[serde(default)]
+    position: Option<EspnPosition>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EspnPosition {
+    #[serde(default)]
+    abbreviation: String,
+}
+
+fn parse_score(val: Option<&serde_json::Value>) -> u32 {
+    val.and_then(|v| {
+        v.as_u64()
+            .or_else(|| v.as_f64().map(|f| f.round().max(0.0) as u64))
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+            .or_else(|| {
+                v.get("value")
+                    .and_then(|n| n.as_f64())
+                    .map(|f| f.round().max(0.0) as u64)
+            })
+            .or_else(|| {
+                v.get("displayValue")
+                    .and_then(|s| s.as_str())
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+            })
+    })
+    .unwrap_or(0) as u32
+}
+
+fn parse_espn_date(raw: &str) -> Option<i64> {
+    DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .or_else(|| DateTime::parse_from_rfc3339(&raw.replace('Z', ":00Z")).ok())
+        .map(|dt| dt.timestamp())
+}
+
+fn team_label(team: &EspnTeamBrief) -> String {
+    team.short_display_name
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&team.display_name)
+        .to_string()
+}
+
+fn competitor_matches(comp: &EspnCompetitor, team_id: &str, team_name: &str) -> bool {
+    if !team_id.is_empty() && comp.team.id == team_id {
+        return true;
+    }
+    let needle = team_name.trim().to_lowercase();
+    !needle.is_empty()
+        && (comp.team.display_name.to_lowercase() == needle
+            || comp
+                .team
+                .short_display_name
+                .as_deref()
+                .map(|s| s.to_lowercase() == needle)
+                .unwrap_or(false))
+}
+
+pub fn parse_live_match(
+    competition: Competition,
+    body: &str,
+    team_id: &str,
+    team_name: &str,
+) -> Result<Option<LiveMatch>> {
+    serde_json::from_str::<EspnEventsResponse>(body)
+        .with_context(|| format!("failed parsing {} scoreboard JSON", competition.title()))?
+        .events
+        .into_iter()
+        .find_map(|event| {
+            let comp = event.competitions.into_iter().next()?;
+            let status = comp.status.and_then(|s| s.kind)?;
+            if status.state != "in" {
+                return None;
+            }
+            if !comp
+                .competitors
+                .iter()
+                .any(|c| competitor_matches(c, team_id, team_name))
+            {
+                return None;
+            }
+            let home = comp.competitors.iter().find(|c| c.home_away == "home")?;
+            let away = comp.competitors.iter().find(|c| c.home_away == "away")?;
+            let events = comp
+                .details
+                .into_iter()
+                .filter(|d| d.scoring_play || d.red_card)
+                .filter_map(|d| {
+                    let player = d
+                        .athletes_involved
+                        .first()
+                        .map(|a| {
+                            if !a.short_name.is_empty() {
+                                a.short_name.clone()
+                            } else {
+                                a.display_name.clone()
+                            }
+                        })
+                        .filter(|p| !p.is_empty())?;
+                    let minute = d.clock.map(|c| c.display_value).unwrap_or_default();
+                    Some(MatchEventNote {
+                        minute,
+                        player,
+                        is_red_card: d.red_card,
+                    })
+                })
+                .collect();
+
+            Some(LiveMatch {
+                event_id: event.id,
+                competition,
+                clock: status.short_detail,
+                home_team: team_label(&home.team),
+                away_team: team_label(&away.team),
+                home_score: parse_score(home.score.as_ref()),
+                away_score: parse_score(away.score.as_ref()),
+                events,
+            })
+        })
+        .pipe(Ok)
+}
+
+pub fn parse_completed_schedule(
+    competition: Competition,
+    body: &str,
+    team_id: &str,
+    team_name: &str,
+) -> Result<Vec<CompletedMatch>> {
+    serde_json::from_str::<EspnEventsResponse>(body)
+        .with_context(|| format!("failed parsing {} schedule JSON", competition.title()))?
+        .events
+        .into_iter()
+        .filter_map(|event| {
+            let date_unix = parse_espn_date(&event.date)?;
+            let comp = event.competitions.into_iter().next()?;
+            let state = comp.status.and_then(|s| s.kind).map(|k| k.state)?;
+            if state != "post" {
+                return None;
+            }
+            let club = comp
+                .competitors
+                .iter()
+                .find(|c| competitor_matches(c, team_id, team_name))?;
+            let opp = comp
+                .competitors
+                .iter()
+                .find(|c| !competitor_matches(c, team_id, team_name))?;
+            let team_score = parse_score(club.score.as_ref());
+            let opponent_score = parse_score(opp.score.as_ref());
+            let result = match team_score.cmp(&opponent_score) {
+                std::cmp::Ordering::Greater => FormResult::Win,
+                std::cmp::Ordering::Equal => FormResult::Draw,
+                std::cmp::Ordering::Less => FormResult::Loss,
+            };
+            Some(CompletedMatch {
+                event_id: event.id,
+                competition,
+                date_unix,
+                opponent: team_label(&opp.team),
+                team_score,
+                opponent_score,
+                result,
+            })
+        })
+        .collect::<Vec<_>>()
+        .pipe(Ok)
+}
+
+pub fn parse_upcoming_schedule(
+    competition: Competition,
+    body: &str,
+) -> Result<Vec<UpcomingFixture>> {
+    serde_json::from_str::<EspnEventsResponse>(body)
+        .with_context(|| format!("failed parsing {} fixtures JSON", competition.title()))?
+        .events
+        .into_iter()
+        .filter_map(|event| {
+            let kickoff_unix = parse_espn_date(&event.date)?;
+            let comp = event.competitions.into_iter().next()?;
+            let state = comp.status.and_then(|s| s.kind).map(|k| k.state)?;
+            if state != "pre" {
+                return None;
+            }
+            let home = comp.competitors.iter().find(|c| c.home_away == "home")?;
+            let away = comp.competitors.iter().find(|c| c.home_away == "away")?;
+            Some(UpcomingFixture {
+                event_id: event.id,
+                competition,
+                kickoff_unix,
+                home_team: team_label(&home.team),
+                away_team: team_label(&away.team),
+            })
+        })
+        .collect::<Vec<_>>()
+        .pipe(Ok)
+}
+
+pub fn parse_lineups(
+    competition: Competition,
+    event_id: &str,
+    label: &str,
+    body: &str,
+) -> Result<Option<MatchLineups>> {
+    serde_json::from_str::<EspnSummaryResponse>(body)
+        .with_context(|| format!("failed parsing {} match summary JSON", competition.title()))?
+        .rosters
+        .into_iter()
+        .map(|roster| {
+            let to_player = |e: EspnRosterEntry| LineupPlayer {
+                jersey: e.jersey.unwrap_or_default(),
+                name: e
+                    .athlete
+                    .map(|a| {
+                        if !a.short_name.is_empty() {
+                            a.short_name
+                        } else {
+                            a.display_name
+                        }
+                    })
+                    .unwrap_or_default(),
+                position: e.position.map(|p| p.abbreviation).unwrap_or_default(),
+            };
+            let (starters, substitutes): (Vec<_>, Vec<_>) =
+                roster.roster.into_iter().partition(|e| e.starter);
+            TeamLineup {
+                team_id: roster.team.id.clone(),
+                team_name: team_label(&roster.team),
+                home_away: roster.home_away,
+                formation: roster.formation.unwrap_or_default(),
+                starters: starters.into_iter().map(to_player).collect(),
+                substitutes: substitutes.into_iter().map(to_player).collect(),
+            }
+        })
+        .filter(|t| !t.starters.is_empty())
+        .collect::<Vec<_>>()
+        .pipe(|teams| {
+            if teams.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(MatchLineups {
+                    event_id: event_id.to_string(),
+                    competition,
+                    label: label.to_string(),
+                    teams,
+                }))
+            }
+        })
+}
+
+pub fn format_countdown(kickoff_unix: i64, now_unix: i64) -> String {
+    let diff = kickoff_unix - now_unix;
+    if diff <= 0 {
+        return "soon".to_string();
+    }
+    if diff < 3_600 {
+        format!("in {}m", (diff / 60).max(1))
+    } else if diff < 86_400 {
+        format!("in {}h", diff / 3_600)
+    } else {
+        format!("in {}d", diff / 86_400)
+    }
+}
+
+pub fn format_local_kickoff(kickoff_unix: i64) -> String {
+    DateTime::<Utc>::from_timestamp(kickoff_unix, 0)
+        .map(|dt| dt.with_timezone(&Local).format("%a %d %b %H:%M").to_string())
+        .unwrap_or_default()
+}
+
+pub async fn fetch_matchday(
+    client: &reqwest::Client,
+    team_id: &str,
+    team_name: &str,
+) -> MatchdayInfo {
+    let comps = [Competition::PremierLeague, Competition::ChampionsLeague];
+
+    // Fetch live scoreboards for both competitions concurrently
+    let live_futs = comps.iter().map(|&comp| async move {
+        let resp = client.get(scoreboard_url(comp)).send().await.ok()?;
+        let body = resp.error_for_status().ok()?.text().await.ok()?;
+        parse_live_match(comp, &body, team_id, team_name).ok().flatten()
+    });
+
+    // Fetch completed schedules & upcoming fixtures concurrently (if team_id is known)
+    let completed_futs = comps.iter().map(|&comp| async move {
+        if team_id.is_empty() {
+            return Vec::new();
+        }
+        let url = schedule_url(comp, team_id, false);
+        let Ok(resp) = client.get(&url).send().await else {
+            return Vec::new();
+        };
+        let Ok(ok) = resp.error_for_status() else {
+            return Vec::new();
+        };
+        let Ok(body) = ok.text().await else {
+            return Vec::new();
+        };
+        parse_completed_schedule(comp, &body, team_id, team_name).unwrap_or_default()
+    });
+
+    let upcoming_futs = comps.iter().map(|&comp| async move {
+        if team_id.is_empty() {
+            return Vec::new();
+        }
+        let url = schedule_url(comp, team_id, true);
+        let Ok(resp) = client.get(&url).send().await else {
+            return Vec::new();
+        };
+        let Ok(ok) = resp.error_for_status() else {
+            return Vec::new();
+        };
+        let Ok(body) = ok.text().await else {
+            return Vec::new();
+        };
+        parse_upcoming_schedule(comp, &body).unwrap_or_default()
+    });
+
+    let (lives, completed_batches, upcoming_batches) = tokio::join!(
+        futures::future::join_all(live_futs),
+        futures::future::join_all(completed_futs),
+        futures::future::join_all(upcoming_futs),
+    );
+
+    let live = lives.into_iter().flatten().next();
+
+    let recent_form = completed_batches
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .tap_mut(|items| items.sort_by_key(|a| std::cmp::Reverse(a.date_unix)))
+        .into_iter()
+        .take(5)
+        .collect::<Vec<_>>();
+
+    let now = Utc::now().timestamp();
+    let next_fixture = upcoming_batches
+        .into_iter()
+        .flatten()
+        .filter(|f| f.kickoff_unix >= now - 7_200)
+        .collect::<Vec<_>>()
+        .tap_mut(|items| items.sort_by_key(|f| f.kickoff_unix))
+        .into_iter()
+        .next();
+
+    // Fetch line-ups: prefer live match, then upcoming fixture (if announced), else most recent completed match
+    let mut lineup_candidates: Vec<(Competition, String, &'static str)> = Vec::new();
+    if let Some(ref m) = live {
+        lineup_candidates.push((m.competition, m.event_id.clone(), "Live Line-ups"));
+    }
+    if let Some(ref f) = next_fixture {
+        lineup_candidates.push((f.competition, f.event_id.clone(), "Upcoming Line-ups"));
+    }
+    if let Some(last) = recent_form.first() {
+        lineup_candidates.push((last.competition, last.event_id.clone(), "Last Match Line-ups"));
+    }
+
+    let mut lineups = None;
+    for (comp, ev_id, label) in lineup_candidates {
+        let url = summary_url(comp, &ev_id);
+        if let Ok(resp) = client.get(&url).send().await {
+            if let Ok(ok) = resp.error_for_status() {
+                if let Ok(body) = ok.text().await {
+                    if let Ok(Some(parsed)) = parse_lineups(comp, &ev_id, label, &body) {
+                        lineups = Some(parsed);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    MatchdayInfo {
+        live,
+        next_fixture,
+        recent_form,
+        lineups,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_live_match_with_scorers_and_red_cards() {
+        let json = r#"{
+          "events": [{
+            "id": "401",
+            "date": "2026-12-19T15:00Z",
+            "competitions": [{
+              "status": { "type": { "state": "in", "shortDetail": "67'" } },
+              "competitors": [
+                { "homeAway": "home", "team": { "id": "359", "displayName": "Arsenal", "shortDisplayName": "Arsenal" }, "score": "2" },
+                { "homeAway": "away", "team": { "id": "360", "displayName": "Manchester United", "shortDisplayName": "Man Utd" }, "score": "1" }
+              ],
+              "details": [
+                { "scoringPlay": true, "redCard": false, "clock": { "displayValue": "23'" }, "athletesInvolved": [{ "shortName": "B. Saka", "displayName": "Bukayo Saka" }] },
+                { "scoringPlay": false, "redCard": true, "clock": { "displayValue": "58'" }, "athletesInvolved": [{ "shortName": "Casemiro", "displayName": "Casemiro" }] }
+              ]
+            }]
+          }]
+        }"#;
+
+        let live = parse_live_match(Competition::PremierLeague, json, "359", "Arsenal")
+            .unwrap()
+            .expect("live match");
+        assert_eq!(live.clock, "67'");
+        assert_eq!(live.home_score, 2);
+        assert_eq!(live.away_score, 1);
+        assert_eq!(live.events.len(), 2);
+        assert_eq!(live.events[0].player, "B. Saka");
+        assert!(live.events[1].is_red_card);
+    }
+
+    #[test]
+    fn parses_form_upcoming_and_lineups() {
+        let sched = r#"{
+          "events": [{
+            "id": "500",
+            "date": "2026-12-13T14:00Z",
+            "competitions": [{
+              "status": { "type": { "state": "post", "shortDetail": "FT" } },
+              "competitors": [
+                { "homeAway": "home", "team": { "id": "359", "displayName": "Arsenal", "shortDisplayName": "Arsenal" }, "score": { "displayValue": "4" } },
+                { "homeAway": "away", "team": { "id": "349", "displayName": "AFC Bournemouth", "shortDisplayName": "Bournemouth" }, "score": { "displayValue": "1" } }
+              ]
+            }]
+          }]
+        }"#;
+        let completed = parse_completed_schedule(Competition::PremierLeague, sched, "359", "Arsenal").unwrap();
+        assert_eq!(completed.len(), 1);
+        assert_eq!(completed[0].result, FormResult::Win);
+        assert_eq!(completed[0].opponent, "Bournemouth");
+
+        let summary = r#"{
+          "rosters": [{
+            "homeAway": "home",
+            "formation": "4-3-3",
+            "team": { "id": "359", "displayName": "Arsenal" },
+            "roster": [
+              { "starter": true, "jersey": "22", "athlete": { "shortName": "D. Raya", "displayName": "David Raya" }, "position": { "abbreviation": "G" } },
+              { "starter": false, "jersey": "19", "athlete": { "shortName": "L. Trossard", "displayName": "Leandro Trossard" }, "position": { "abbreviation": "F" } }
+            ]
+          }]
+        }"#;
+        let lineups = parse_lineups(Competition::PremierLeague, "500", "Last Match Line-ups", summary)
+            .unwrap()
+            .expect("lineups");
+        assert_eq!(lineups.teams.len(), 1);
+        assert_eq!(lineups.teams[0].formation, "4-3-3");
+        assert_eq!(lineups.teams[0].starters.len(), 1);
+        assert_eq!(lineups.teams[0].substitutes.len(), 1);
+    }
+}
