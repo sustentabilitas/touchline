@@ -1,0 +1,842 @@
+import { View, div } from "gpui-kit";
+import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
+import { theme, exec, checking, window as appWindow, props, closeOverlay } from "herdr";
+import {
+  loadConfig,
+  saveConfig,
+  loadCache,
+  saveCache,
+  loadReadIds,
+  saveReadIds,
+  fetchAllData,
+  findTeamIndex,
+  contextRows,
+} from "./data.js";
+import { relativeAge } from "./rss.js";
+
+function truncate(str, max = 64) {
+  const s = String(str ?? "");
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+}
+
+function formatGd(gd) {
+  if (gd > 0) return `+${gd}`;
+  return String(gd ?? 0);
+}
+
+function zoneColor(comp, rank, t) {
+  if (comp === "PL") {
+    if (rank <= 4) return t.done;
+    if (rank === 5) return t.accent;
+    if (rank >= 18) return t.blocked;
+    return t.dim;
+  }
+  if (rank <= 8) return t.done;
+  if (rank <= 24) return t.accent;
+  return t.blocked;
+}
+
+function hostNameFromUrl(url) {
+  try {
+    const m = /^https?:\/\/([^/?#]+)/i.exec(url);
+    if (m) return m[1].replace(/^www\./i, "");
+  } catch {}
+  return "Custom Feed";
+}
+
+async function openUrl(url) {
+  if (!url) return;
+  const platform = appWindow()?.platform;
+  if (platform === "linux") {
+    try {
+      await exec("xdg-open", [url]);
+    } catch {}
+    return;
+  }
+  try {
+    await exec("open", [url]);
+  } catch {
+    try {
+      await exec("xdg-open", [url]);
+    } catch {}
+  }
+}
+
+export default class Touchline extends View {
+  init(_props, cx) {
+    this.config = loadConfig();
+    this.cache = loadCache();
+    this.readIds = loadReadIds();
+    this.view = "dashboard";
+    this.refreshing = false;
+    this.warnings = [];
+    this.mode = null;
+    this.input = null;
+    this.inputValue = "";
+    this.inputFocused = false;
+    this.scroll = ScrollHandle.new();
+    this.handle = cx.focus_handle();
+
+    if (checking()) return;
+
+    this.refresh(cx);
+    cx.timer.every(300_000, (c) => {
+      if (appWindow()?.visible === false) return;
+      this.refresh(c);
+    });
+  }
+
+  async refresh(cx) {
+    if (this.refreshing) return;
+    this.refreshing = true;
+    cx.notify();
+    try {
+      const res = await fetchAllData(this.config, this.cache.pl, this.cache.ucl);
+      this.cache = {
+        pl: res.pl,
+        ucl: res.ucl,
+        articles: res.articles,
+        lastUpdated: res.lastUpdated,
+      };
+      this.warnings = res.warnings ?? [];
+      saveCache(this.cache);
+    } catch (err) {
+      this.warnings = [String(err?.message ?? err)];
+    } finally {
+      this.refreshing = false;
+      cx.notify();
+    }
+  }
+
+  openInput(mode, cx) {
+    this.closeInput();
+    this.mode = mode;
+    const initial = mode === "team" ? this.config.team : "";
+    this.inputValue = initial;
+    this.input = InputState.new({ value: initial });
+    if (initial) {
+      this.input.set_selected_range({ start: 0, end: initial.length });
+    }
+    this.input.on("change", (_e, c) => {
+      this.inputValue = this.input ? this.input.value() : "";
+      c.notify();
+    });
+    this.input.on("submit", (_e, c) => this.submitInput(c));
+    this.input.on("focus", (_e, c) => {
+      this.inputFocused = true;
+      c.notify();
+    });
+    this.input.on("blur", (_e, c) => {
+      this.inputFocused = false;
+      c.notify();
+    });
+    this.input.focus();
+    this.inputFocused = true;
+    cx.notify();
+  }
+
+  closeInput(cx) {
+    if (this.input) {
+      try {
+        this.input.blur();
+      } catch {}
+      try {
+        this.input.release();
+      } catch {}
+      this.input = null;
+    }
+    this.mode = null;
+    this.inputValue = "";
+    this.inputFocused = false;
+    if (cx) cx.notify();
+  }
+
+  submitInput(cx) {
+    const val = (this.input ? this.input.value() : this.inputValue).trim();
+    const mode = this.mode;
+    if (!val) {
+      this.closeInput(cx);
+      return;
+    }
+    if (mode === "team") {
+      this.config = { ...this.config, team: val };
+      saveConfig(this.config);
+      this.closeInput(cx);
+      this.refresh(cx);
+      return;
+    }
+    if (mode === "feed") {
+      const existing = this.config.customFeeds ?? [];
+      if (!existing.some((f) => f.url === val)) {
+        const nextFeeds = [
+          ...existing,
+          { name: hostNameFromUrl(val), url: val, filterByTeam: false },
+        ];
+        this.config = { ...this.config, customFeeds: nextFeeds };
+        saveConfig(this.config);
+      }
+      this.closeInput(cx);
+      this.refresh(cx);
+      return;
+    }
+    this.closeInput(cx);
+  }
+
+  unreadCount() {
+    const articles = this.cache?.articles ?? [];
+    let count = 0;
+    for (const a of articles) {
+      if (!this.readIds.has(a.id)) count += 1;
+    }
+    return count;
+  }
+
+  toggleRead(id, cx) {
+    if (this.readIds.has(id)) {
+      this.readIds.delete(id);
+    } else {
+      this.readIds.add(id);
+    }
+    saveReadIds(this.readIds);
+    cx.notify();
+  }
+
+  markRead(id, cx) {
+    if (!this.readIds.has(id)) {
+      this.readIds.add(id);
+      saveReadIds(this.readIds);
+      cx.notify();
+    }
+  }
+
+  markAllRead(cx) {
+    const articles = this.cache?.articles ?? [];
+    for (const a of articles) {
+      this.readIds.add(a.id);
+    }
+    saveReadIds(this.readIds);
+    cx.notify();
+  }
+
+  onKeyDown(e, cx) {
+    if (e.key === "escape") {
+      if (this.mode) {
+        this.closeInput(cx);
+        cx.stop_propagation();
+        return;
+      }
+      if (this.view !== "dashboard") {
+        this.view = "dashboard";
+        cx.notify();
+        cx.stop_propagation();
+        return;
+      }
+      const p = props();
+      if (p?.overlay) {
+        closeOverlay(p.overlay);
+        cx.stop_propagation();
+      }
+    }
+  }
+
+  renderButton(id, label, t, onClick, primary = false) {
+    return h_flex()
+      .id(id)
+      .h(26)
+      .px(9)
+      .items_center()
+      .rounded(6)
+      .border_1()
+      .border_color(primary ? t.solid : t.border)
+      .bg(primary ? t.solid : t.raised)
+      .text_color(primary ? t.solid_foreground : t.foreground)
+      .text_size(11.5)
+      .font_medium()
+      .cursor_pointer()
+      .hover((s) => s.opacity(0.85))
+      .on_click(onClick)
+      .child(label);
+  }
+
+  renderHeader(t) {
+    const p = props() ?? {};
+    const unread = this.unreadCount();
+    const syncText = this.refreshing
+      ? "Refreshing..."
+      : this.cache?.lastUpdated
+        ? `Updated ${relativeAge(this.cache.lastUpdated)}`
+        : "Not synced";
+
+    return h_flex()
+      .w_full()
+      .px(14)
+      .py(10)
+      .gap(8)
+      .items_center()
+      .border_b_1()
+      .border_color(t.border)
+      .bg(t.surface)
+      .child(
+        div()
+          .text_size(13)
+          .font_semibold()
+          .text_color(t.foreground)
+          .child("TOUCHLINE")
+      )
+      .child(
+        h_flex()
+          .id("tl-club-pill")
+          .h(24)
+          .px(8)
+          .items_center()
+          .rounded(12)
+          .border_1()
+          .border_color(t.border)
+          .bg(t.raised)
+          .text_size(11.5)
+          .text_color(t.accent)
+          .font_medium()
+          .cursor_pointer()
+          .hover((s) => s.opacity(0.85))
+          .on_click((_e, cx) => this.openInput("team", cx))
+          .child(`Club: ${this.config.team}`)
+      )
+      .child(
+        div()
+          .text_size(11.5)
+          .text_color(unread > 0 ? t.accent : t.dim)
+          .child(`● ${unread} unread`)
+      )
+      .child(
+        div()
+          .flex_1()
+          .min_w(0)
+          .text_size(11)
+          .text_color(t.dim)
+          .child(syncText)
+      )
+      .child(
+        this.renderButton("tl-add-feed", "+ Feed", t, (_e, cx) =>
+          this.openInput("feed", cx)
+        )
+      )
+      .child(
+        this.renderButton("tl-mark-read", "Mark Read", t, (_e, cx) =>
+          this.markAllRead(cx)
+        )
+      )
+      .child(
+        this.renderButton("tl-refresh", "Refresh", t, (_e, cx) =>
+          this.refresh(cx)
+        )
+      )
+      .when(Boolean(p.overlay), (el) =>
+        el.child(
+          h_flex()
+            .id("tl-close")
+            .w(26)
+            .h(26)
+            .items_center()
+            .justify_center()
+            .rounded(6)
+            .border_1()
+            .border_color(t.border)
+            .bg(t.raised)
+            .text_size(12)
+            .text_color(t.dim)
+            .cursor_pointer()
+            .hover((s) => s.text_color(t.foreground))
+            .on_click(() => closeOverlay(p.overlay))
+            .child("✕")
+        )
+      );
+  }
+
+  renderInputBar(t) {
+    if (!this.mode || !this.input) return null;
+    const label =
+      this.mode === "team" ? "Track club:" : "Add RSS/Atom feed URL:";
+    return h_flex()
+      .w_full()
+      .px(14)
+      .py(8)
+      .gap(8)
+      .items_center()
+      .border_b_1()
+      .border_color(t.border)
+      .bg(t.raised)
+      .child(div().text_size(11.5).text_color(t.dim).child(label))
+      .child(
+        Input.new(this.input)
+          .flex_1()
+          .min_w(0)
+          .h(28)
+          .px(8)
+          .rounded(6)
+          .border_1()
+          .border_color(this.inputFocused ? t.accent : t.input)
+          .bg(t.background)
+          .text_size(12)
+          .text_color(t.foreground)
+      )
+      .child(
+        this.renderButton(
+          "tl-input-save",
+          "Save",
+          t,
+          (_e, cx) => this.submitInput(cx),
+          true
+        )
+      )
+      .child(
+        this.renderButton("tl-input-cancel", "Cancel", t, (_e, cx) =>
+          this.closeInput(cx)
+        )
+      );
+  }
+
+  renderWarnings(t) {
+    if (!this.warnings.length) return null;
+    return h_flex()
+      .w_full()
+      .px(14)
+      .py(5)
+      .border_b_1()
+      .border_color(t.border)
+      .bg(t.raised)
+      .text_size(11)
+      .text_color(t.blocked)
+      .child(`Warnings: ${this.warnings.join(" · ")}`);
+  }
+
+  renderStandingsCard(id, title, comp, viewKey, table, t) {
+    const idx = findTeamIndex(table, this.config.team);
+    const club = idx !== -1 ? table.rows[idx] : null;
+    const rows = contextRows(table, this.config.team, 5);
+
+    const summary = club
+      ? `#${club.rank} · ${club.points} pts · ${club.won}W-${club.drawn}D-${club.lost}L · GD ${formatGd(club.gd)}`
+      : table?.rows?.length
+        ? `${this.config.team} not in table`
+        : this.refreshing
+          ? "Loading standings..."
+          : "No standings loaded";
+
+    let card = v_flex()
+      .id(id)
+      .flex_1()
+      .min_w(0)
+      .p(10)
+      .gap(6)
+      .rounded(8)
+      .border_1()
+      .border_color(t.border)
+      .bg(t.surface)
+      .cursor_pointer()
+      .hover((s) => s.border_color(t.accent))
+      .on_click((_e, cx) => {
+        this.view = viewKey;
+        cx.notify();
+      })
+      .child(
+        h_flex()
+          .w_full()
+          .items_center()
+          .child(
+            div()
+              .flex_1()
+              .text_size(12.5)
+              .font_semibold()
+              .text_color(t.foreground)
+              .child(title)
+          )
+          .child(div().text_size(10.5).text_color(t.dim).child("Full table →"))
+      )
+      .child(
+        div()
+          .text_size(11.5)
+          .font_medium()
+          .text_color(club ? t.accent : t.dim)
+          .child(summary)
+      );
+
+    if (rows.length > 0) {
+      let list = v_flex().w_full().gap(2);
+      for (const { row, isClub } of rows) {
+        list = list.child(
+          h_flex()
+            .w_full()
+            .px(6)
+            .py(3)
+            .gap(6)
+            .items_center()
+            .rounded(4)
+            .when(isClub, (el) => el.bg(t.selected))
+            .child(
+              div()
+                .w(20)
+                .text_size(11)
+                .font_semibold()
+                .text_color(zoneColor(comp, row.rank, t))
+                .child(String(row.rank))
+            )
+            .child(
+              div()
+                .flex_1()
+                .min_w(0)
+                .text_size(11.5)
+                .text_color(t.foreground)
+                .when(isClub, (el) => el.font_semibold())
+                .child(truncate(row.shortName, 20))
+            )
+            .child(
+              div()
+                .w(24)
+                .text_size(11)
+                .text_color(t.dim)
+                .child(`P${row.played}`)
+            )
+            .child(
+              div()
+                .w(30)
+                .text_size(11)
+                .text_color(t.dim)
+                .child(formatGd(row.gd))
+            )
+            .child(
+              div()
+                .w(26)
+                .text_size(11.5)
+                .font_semibold()
+                .text_color(t.foreground)
+                .child(String(row.points))
+            )
+        );
+      }
+      card = card.child(list);
+    }
+
+    return card;
+  }
+
+  renderNewsPanel(t) {
+    const articles = this.cache?.articles ?? [];
+    let list = v_flex()
+      .id("tl-news-scroll")
+      .flex_1()
+      .min_h(0)
+      .w_full()
+      .overflow_y_scrollbar()
+      .track_scroll(this.scroll)
+      .gap(2);
+
+    if (articles.length === 0) {
+      list = list.child(
+        div()
+          .p(12)
+          .text_size(12)
+          .text_color(t.dim)
+          .child(
+            this.refreshing
+              ? "Fetching team news..."
+              : `No news articles matched "${this.config.team}".`
+          )
+      );
+    } else {
+      articles.forEach((article, i) => {
+        const unread = !this.readIds.has(article.id);
+        const age = relativeAge(article.publishedUnix);
+        list = list.child(
+          h_flex()
+            .id(`tl-news-${i}`)
+            .w_full()
+            .px(8)
+            .py(6)
+            .gap(8)
+            .items_center()
+            .rounded(6)
+            .cursor_pointer()
+            .hover((s) => s.bg(t.raised))
+            .on_click((_e, cx) => {
+              this.markRead(article.id, cx);
+              openUrl(article.url);
+            })
+            .child(
+              div()
+                .id(`tl-news-dot-${i}`)
+                .w(16)
+                .text_size(12)
+                .text_color(unread ? t.accent : t.dim)
+                .cursor_pointer()
+                .on_click((_e, cx) => {
+                  cx.stop_propagation();
+                  this.toggleRead(article.id, cx);
+                })
+                .child(unread ? "●" : "○")
+            )
+            .child(
+              div()
+                .flex_1()
+                .min_w(0)
+                .text_size(12)
+                .text_color(unread ? t.foreground : t.dim)
+                .when(unread, (el) => el.font_medium())
+                .child(truncate(article.title, 76))
+            )
+            .child(
+              div()
+                .text_size(10.5)
+                .text_color(t.accent)
+                .child(`[${article.source}]`)
+            )
+            .when(Boolean(age), (el) =>
+              el.child(div().w(44).text_size(10.5).text_color(t.dim).child(age))
+            )
+        );
+      });
+    }
+
+    return v_flex()
+      .flex_1()
+      .min_h(0)
+      .w_full()
+      .p(10)
+      .gap(6)
+      .rounded(8)
+      .border_1()
+      .border_color(t.border)
+      .bg(t.surface)
+      .child(
+        h_flex()
+          .w_full()
+          .items_center()
+          .child(
+            div()
+              .flex_1()
+              .text_size(12)
+              .font_semibold()
+              .text_color(t.foreground)
+              .child(`TEAM NEWS · ${this.config.team}`)
+          )
+          .child(
+            div()
+              .text_size(11)
+              .text_color(t.dim)
+              .child(`${articles.length} articles`)
+          )
+      )
+      .child(list);
+  }
+
+  renderDashboard(t) {
+    return v_flex()
+      .flex_1()
+      .min_h(0)
+      .w_full()
+      .p(12)
+      .gap(10)
+      .child(
+        h_flex()
+          .w_full()
+          .gap(10)
+          .child(
+            this.renderStandingsCard(
+              "tl-card-pl",
+              "Premier League",
+              "PL",
+              "pl",
+              this.cache?.pl,
+              t
+            )
+          )
+          .child(
+            this.renderStandingsCard(
+              "tl-card-ucl",
+              "Champions League",
+              "UCL",
+              "ucl",
+              this.cache?.ucl,
+              t
+            )
+          )
+      )
+      .child(this.renderNewsPanel(t));
+  }
+
+  renderFullTable(comp, title, table, t) {
+    const rows = table?.rows ?? [];
+    const clubIdx = findTeamIndex(table, this.config.team);
+    const legend =
+      comp === "PL"
+        ? "Top 4: UCL · 5th: UEL · 18-20: Relegation"
+        : "Top 8: R16 · 9-24: Playoffs · 25+: Out";
+
+    let body = v_flex()
+      .id(`tl-table-scroll-${comp}`)
+      .flex_1()
+      .min_h(0)
+      .w_full()
+      .overflow_y_scrollbar()
+      .track_scroll(this.scroll)
+      .gap(2);
+
+    if (rows.length === 0) {
+      body = body.child(
+        div()
+          .p(14)
+          .text_size(12)
+          .text_color(t.dim)
+          .child(this.refreshing ? "Loading standings..." : "No standings available.")
+      );
+    } else {
+      rows.forEach((row, i) => {
+        const isClub = i === clubIdx;
+        body = body.child(
+          h_flex()
+            .id(`tl-row-${comp}-${row.rank}`)
+            .w_full()
+            .px(8)
+            .py(5)
+            .gap(6)
+            .items_center()
+            .rounded(5)
+            .when(isClub, (el) => el.bg(t.selected))
+            .child(
+              div()
+                .w(26)
+                .text_size(11.5)
+                .font_semibold()
+                .text_color(zoneColor(comp, row.rank, t))
+                .child(String(row.rank))
+            )
+            .child(
+              div()
+                .flex_1()
+                .min_w(0)
+                .text_size(12)
+                .text_color(t.foreground)
+                .when(isClub, (el) => el.font_semibold())
+                .child(row.name)
+            )
+            .child(div().w(28).text_size(11.5).text_color(t.dim).child(String(row.played)))
+            .child(div().w(28).text_size(11.5).text_color(t.dim).child(String(row.won)))
+            .child(div().w(28).text_size(11.5).text_color(t.dim).child(String(row.drawn)))
+            .child(div().w(28).text_size(11.5).text_color(t.dim).child(String(row.lost)))
+            .child(div().w(30).text_size(11.5).text_color(t.dim).child(String(row.gf)))
+            .child(div().w(30).text_size(11.5).text_color(t.dim).child(String(row.ga)))
+            .child(div().w(34).text_size(11.5).text_color(t.dim).child(formatGd(row.gd)))
+            .child(
+              div()
+                .w(34)
+                .text_size(12)
+                .font_semibold()
+                .text_color(t.foreground)
+                .child(String(row.points))
+            )
+        );
+      });
+    }
+
+    return v_flex()
+      .flex_1()
+      .min_h(0)
+      .w_full()
+      .p(12)
+      .gap(8)
+      .child(
+        h_flex()
+          .w_full()
+          .gap(10)
+          .items_center()
+          .child(
+            this.renderButton(
+              "tl-back-dashboard",
+              "← Back to Dashboard",
+              t,
+              (_e, cx) => {
+                this.view = "dashboard";
+                cx.notify();
+              }
+            )
+          )
+          .child(
+            div()
+              .flex_1()
+              .text_size(13)
+              .font_semibold()
+              .text_color(t.foreground)
+              .child(title)
+          )
+          .child(div().text_size(11).text_color(t.dim).child(legend))
+      )
+      .child(
+        v_flex()
+          .flex_1()
+          .min_h(0)
+          .w_full()
+          .p(8)
+          .gap(4)
+          .rounded(8)
+          .border_1()
+          .border_color(t.border)
+          .bg(t.surface)
+          .child(
+            h_flex()
+              .w_full()
+              .px(8)
+              .py(4)
+              .gap(6)
+              .border_b_1()
+              .border_color(t.border)
+              .text_size(11)
+              .font_semibold()
+              .text_color(t.dim)
+              .child(div().w(26).child("#"))
+              .child(div().flex_1().min_w(0).child("Club"))
+              .child(div().w(28).child("P"))
+              .child(div().w(28).child("W"))
+              .child(div().w(28).child("D"))
+              .child(div().w(28).child("L"))
+              .child(div().w(30).child("GF"))
+              .child(div().w(30).child("GA"))
+              .child(div().w(34).child("GD"))
+              .child(div().w(34).child("Pts"))
+          )
+          .child(body)
+      );
+  }
+
+  render() {
+    const t = theme();
+    const inputBar = this.renderInputBar(t);
+    const warnBar = this.renderWarnings(t);
+
+    let root = v_flex()
+      .id("touchline-root")
+      .track_focus(this.handle)
+      .on_key_down((e, cx) => this.onKeyDown(e, cx))
+      .size_full()
+      .min_h(0)
+      .min_w(0)
+      .bg(t.background)
+      .text_color(t.foreground)
+      .child(this.renderHeader(t));
+
+    if (inputBar) root = root.child(inputBar);
+    if (warnBar) root = root.child(warnBar);
+
+    if (this.view === "pl") {
+      root = root.child(
+        this.renderFullTable("PL", "Premier League Standings", this.cache?.pl, t)
+      );
+    } else if (this.view === "ucl") {
+      root = root.child(
+        this.renderFullTable("UCL", "Champions League Standings", this.cache?.ucl, t)
+      );
+    } else {
+      root = root.child(this.renderDashboard(t));
+    }
+
+    return root;
+  }
+}

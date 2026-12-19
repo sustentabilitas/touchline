@@ -1,0 +1,13 @@
+{
+  "place": "none",
+  "focusable": true,
+  "overlay": { "width": 780, "height": 600 },
+  "palette": [
+    {
+      "title": "Touchline: Football Tracker",
+      "command": "mod.open",
+      "args": { "name": "touchline" },
+      "words": "premier league champions league football soccer arsenal news"
+    }
+  ]
+}
