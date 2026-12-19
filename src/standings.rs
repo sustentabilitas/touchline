@@ -2,30 +2,74 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use tap::{Pipe, Tap};
 
-pub const PREMIER_LEAGUE_URL: &str =
-    "https://site.api.espn.com/apis/v2/sports/soccer/eng.1/standings";
-pub const CHAMPIONS_LEAGUE_URL: &str =
-    "https://site.api.espn.com/apis/v2/sports/soccer/uefa.champions/standings";
+pub const PREMIER_LEAGUE_SLUG: &str = "eng.1";
+pub const CHAMPIONS_LEAGUE_SLUG: &str = "uefa.champions";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Competition {
-    PremierLeague,
-    ChampionsLeague,
-}
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Competition(pub String);
 
 impl Competition {
-    pub fn title(&self) -> &'static str {
-        match self {
-            Self::PremierLeague => "Premier League",
-            Self::ChampionsLeague => "UEFA Champions League",
+    pub fn new(slug: impl Into<String>) -> Self {
+        Self(slug.into().trim().to_lowercase())
+    }
+
+    pub fn premier_league() -> Self {
+        Self(PREMIER_LEAGUE_SLUG.to_string())
+    }
+
+    pub fn champions_league() -> Self {
+        Self(CHAMPIONS_LEAGUE_SLUG.to_string())
+    }
+
+    pub fn slug(&self) -> &str {
+        &self.0
+    }
+
+    pub fn title(&self) -> &str {
+        match self.0.as_str() {
+            "eng.1" => "Premier League",
+            "uefa.champions" => "UEFA Champions League",
+            "uefa.europa" => "UEFA Europa League",
+            "uefa.europa.conf" => "UEFA Conference League",
+            "eng.fa" => "FA Cup",
+            "eng.league_cup" => "Carabao Cup",
+            "eng.w.1" => "Women's Super League",
+            "esp.1" => "La Liga",
+            "ita.1" => "Serie A",
+            "ger.1" => "Bundesliga",
+            "fra.1" => "Ligue 1",
+            other => other,
         }
     }
 
-    pub fn url(&self) -> &'static str {
-        match self {
-            Self::PremierLeague => PREMIER_LEAGUE_URL,
-            Self::ChampionsLeague => CHAMPIONS_LEAGUE_URL,
+    pub fn short_tag(&self) -> String {
+        match self.0.as_str() {
+            "eng.1" => "PL".to_string(),
+            "uefa.champions" => "UCL".to_string(),
+            "uefa.europa" => "UEL".to_string(),
+            "uefa.europa.conf" => "UECL".to_string(),
+            "eng.fa" => "FAC".to_string(),
+            "eng.league_cup" => "EFL".to_string(),
+            "eng.w.1" => "WSL".to_string(),
+            "esp.1" => "LAL".to_string(),
+            "ita.1" => "SA".to_string(),
+            "ger.1" => "BUN".to_string(),
+            "fra.1" => "L1".to_string(),
+            other => other.to_uppercase(),
         }
+    }
+
+    /// Domestic knockout cups don't have league standings tables, only scoreboards/schedules/lineups.
+    pub fn has_standings(&self) -> bool {
+        !matches!(self.0.as_str(), "eng.fa" | "eng.league_cup")
+    }
+
+    pub fn standings_url(&self) -> String {
+        format!(
+            "https://site.api.espn.com/apis/v2/sports/soccer/{}/standings",
+            self.0
+        )
     }
 }
 
@@ -250,11 +294,11 @@ pub fn parse_espn_standings(competition: Competition, body: &str) -> Result<Comp
 
 pub async fn fetch_standings(
     client: &reqwest::Client,
-    competition: Competition,
+    competition: &Competition,
 ) -> Result<CompetitionTable> {
-    let url = competition.url();
+    let url = competition.standings_url();
     let response = client
-        .get(url)
+        .get(&url)
         .send()
         .await
         .with_context(|| {
@@ -278,7 +322,7 @@ pub async fn fetch_standings(
         )
     })?;
 
-    parse_espn_standings(competition, &body)
+    parse_espn_standings(competition.clone(), &body)
 }
 
 #[cfg(test)]
@@ -352,10 +396,10 @@ mod tests {
 
     #[test]
     fn parses_espn_standings_and_matches_team_variants() {
-        let table = parse_espn_standings(Competition::PremierLeague, SAMPLE_ESPN_JSON)
+        let table = parse_espn_standings(Competition::premier_league(), SAMPLE_ESPN_JSON)
             .expect("parse standings");
 
-        assert_eq!(table.competition, Competition::PremierLeague);
+        assert_eq!(table.competition, Competition::premier_league());
         assert_eq!(table.rows.len(), 3);
         assert_eq!(table.rows[0].rank, 1);
         assert_eq!(table.rows[0].name, "Liverpool");
@@ -402,7 +446,7 @@ mod tests {
         };
 
         let table = CompetitionTable {
-            competition: Competition::PremierLeague,
+            competition: Competition::premier_league(),
             rows: vec![
                 make_row(1, "Liverpool", "Liverpool", "LIV"),
                 make_row(2, "Manchester City", "Man City", "MCI"),

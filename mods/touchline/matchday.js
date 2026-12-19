@@ -1,13 +1,26 @@
 // ESPN live scoreboard, team schedule (next fixture + recent form), and match line-ups.
 
-const SLUGS = { PL: "eng.1", UCL: "uefa.champions" };
+const COMP_TAGS = {
+  "eng.1": "PL",
+  "uefa.champions": "UCL",
+  "uefa.europa": "UEL",
+  "uefa.europa.conf": "UECL",
+  "eng.fa": "FAC",
+  "eng.league_cup": "EFL",
+  "eng.w.1": "WSL",
+  "esp.1": "LAL",
+  "ita.1": "SA",
+  "ger.1": "BUN",
+  "fra.1": "L1",
+};
 
-const scoreboardUrl = (comp) =>
-  `https://site.api.espn.com/apis/site/v2/sports/soccer/${SLUGS[comp]}/scoreboard`;
-const scheduleUrl = (comp, teamId, upcoming) =>
-  `https://site.api.espn.com/apis/site/v2/sports/soccer/${SLUGS[comp]}/teams/${teamId}/schedule${upcoming ? "?fixture=true" : ""}`;
-const summaryUrl = (comp, eventId) =>
-  `https://site.api.espn.com/apis/site/v2/sports/soccer/${SLUGS[comp]}/summary?event=${eventId}`;
+const compTag = (slug) => COMP_TAGS[slug] ?? String(slug).toUpperCase();
+const scoreboardUrl = (slug) =>
+  `https://site.api.espn.com/apis/site/v2/sports/soccer/${slug}/scoreboard`;
+const scheduleUrl = (slug, teamId, upcoming) =>
+  `https://site.api.espn.com/apis/site/v2/sports/soccer/${slug}/teams/${teamId}/schedule${upcoming ? "?fixture=true" : ""}`;
+const summaryUrl = (slug, eventId) =>
+  `https://site.api.espn.com/apis/site/v2/sports/soccer/${slug}/summary?event=${eventId}`;
 
 function parseScore(val) {
   if (typeof val === "number") return Math.max(0, Math.round(val));
@@ -167,8 +180,8 @@ export function formatKickoff(kickoffUnix) {
   }
 }
 
-export async function fetchMatchday(teamId, teamName) {
-  const comps = ["PL", "UCL"];
+export async function fetchMatchday(teamId, teamName, competitions = ["eng.1", "uefa.champions"]) {
+  const comps = competitions.length ? competitions : ["eng.1", "uefa.champions"];
   const safeJson = async (url) => {
     try {
       const res = await fetch(url);
@@ -181,23 +194,23 @@ export async function fetchMatchday(teamId, teamName) {
 
   const [lives, completedBatches, upcomingBatches] = await Promise.all([
     Promise.all(
-      comps.map(async (c) => {
-        const j = await safeJson(scoreboardUrl(c));
-        return j ? parseLiveMatch(c, j, teamId, teamName) : null;
+      comps.map(async (slug) => {
+        const j = await safeJson(scoreboardUrl(slug));
+        return j ? parseLiveMatch(compTag(slug), j, teamId, teamName) : null;
       })
     ),
     Promise.all(
-      comps.map(async (c) => {
+      comps.map(async (slug) => {
         if (!teamId) return [];
-        const j = await safeJson(scheduleUrl(c, teamId, false));
-        return j ? parseCompletedSchedule(c, j, teamId, teamName) : [];
+        const j = await safeJson(scheduleUrl(slug, teamId, false));
+        return j ? parseCompletedSchedule(compTag(slug), j, teamId, teamName) : [];
       })
     ),
     Promise.all(
-      comps.map(async (c) => {
+      comps.map(async (slug) => {
         if (!teamId) return [];
-        const j = await safeJson(scheduleUrl(c, teamId, true));
-        return j ? parseUpcomingSchedule(c, j) : [];
+        const j = await safeJson(scheduleUrl(slug, teamId, true));
+        return j ? parseUpcomingSchedule(compTag(slug), j) : [];
       })
     ),
   ]);
@@ -214,15 +227,18 @@ export async function fetchMatchday(teamId, teamName) {
       .filter((f) => f.kickoffUnix >= now - 7200)
       .sort((a, b) => a.kickoffUnix - b.kickoffUnix)[0] ?? null;
 
+  const tagToSlug = (tag) =>
+    comps.find((s) => compTag(s) === tag) ?? comps[0];
+
   const candidates = [];
-  if (live) candidates.push([live.competition, live.eventId, "Live Line-ups"]);
-  if (nextFixture) candidates.push([nextFixture.competition, nextFixture.eventId, "Upcoming Line-ups"]);
-  if (recentForm[0]) candidates.push([recentForm[0].competition, recentForm[0].eventId, "Last Match Line-ups"]);
+  if (live) candidates.push([tagToSlug(live.competition), live.competition, live.eventId, "Live Line-ups"]);
+  if (nextFixture) candidates.push([tagToSlug(nextFixture.competition), nextFixture.competition, nextFixture.eventId, "Upcoming Line-ups"]);
+  if (recentForm[0]) candidates.push([tagToSlug(recentForm[0].competition), recentForm[0].competition, recentForm[0].eventId, "Last Match Line-ups"]);
 
   let lineups = null;
-  for (const [comp, evId, label] of candidates) {
-    const j = await safeJson(summaryUrl(comp, evId));
-    const parsed = j ? parseLineups(comp, evId, label, j) : null;
+  for (const [slug, tag, evId, label] of candidates) {
+    const j = await safeJson(summaryUrl(slug, evId));
+    const parsed = j ? parseLineups(tag, evId, label, j) : null;
     if (parsed) {
       lineups = parsed;
       break;

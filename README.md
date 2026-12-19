@@ -23,8 +23,8 @@ These are the main keys in the **Herdr TUI** dashboard:
 
 | Key | Does |
 | --- | --- |
-| `1` / `2` | Expand the full **Premier League** (20 teams) or **Champions League** (36 teams) table |
-| `3` | Open side-by-side **Line-ups** (Starting XI, formation & substitutes) |
+| `1`–`9` | Expand the full standings table for any configured league competition |
+| `3` / `l` | Open side-by-side **Line-ups** (Starting XI, formation & substitutes) |
 | `Esc` / `0` | Return to the unified dashboard |
 | `j` / `k` or `↑` / `↓` | Move through team news (or scroll rows in full-table views) |
 | `Enter` / `o` | Open the selected article in your default browser and mark it read |
@@ -96,6 +96,12 @@ On first launch without a config file, Touchline opens the **Team Picker** autom
 team = "Arsenal"
 refresh_interval_secs = 300
 use_default_feeds = true
+
+# Competitions to track (ESPN slugs):
+# Leagues: eng.1 (PL), uefa.champions (UCL), uefa.europa (UEL), uefa.europa.conf (UECL),
+#          eng.w.1 (WSL), esp.1 (La Liga), ita.1 (Serie A), ger.1 (Bundesliga), fra.1 (Ligue 1)
+# Cups (live scores, fixtures, form & line-ups): eng.fa (FA Cup), eng.league_cup (Carabao Cup)
+competitions = ["eng.1", "uefa.champions", "eng.fa", "eng.league_cup"]
 
 # Optional custom RSS/Atom feeds (filter_by_team defaults to false for club-specific feeds)
 [[feeds]]

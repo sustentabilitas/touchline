@@ -18,6 +18,10 @@ fn default_use_default_feeds() -> bool {
     true
 }
 
+fn default_competitions() -> Vec<String> {
+    vec!["eng.1".to_string(), "uefa.champions".to_string()]
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FeedConfig {
     pub name: String,
@@ -34,6 +38,8 @@ pub struct Config {
     pub refresh_interval_secs: u64,
     #[serde(default = "default_use_default_feeds")]
     pub use_default_feeds: bool,
+    #[serde(default = "default_competitions")]
+    pub competitions: Vec<String>,
     #[serde(default)]
     pub feeds: Vec<FeedConfig>,
 }
@@ -44,6 +50,7 @@ impl Default for Config {
             team: default_team(),
             refresh_interval_secs: default_refresh_interval_secs(),
             use_default_feeds: default_use_default_feeds(),
+            competitions: default_competitions(),
             feeds: Vec::new(),
         }
     }
@@ -142,6 +149,11 @@ mod tests {
             team: "Liverpool".to_string(),
             refresh_interval_secs: 120,
             use_default_feeds: false,
+            competitions: vec![
+                "eng.1".to_string(),
+                "uefa.champions".to_string(),
+                "eng.fa".to_string(),
+            ],
             feeds: vec![
                 FeedConfig {
                     name: "BBC Sport".to_string(),
