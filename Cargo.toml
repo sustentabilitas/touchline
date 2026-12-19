@@ -12,6 +12,7 @@ crossterm = { version = "0.28", features = ["event-stream"] }
 dirs = "6.0"
 feed-rs = "2.3"
 futures = "0.3"
+image = { version = "0.25", default-features = false, features = ["png"] }
 ratatui = "0.29"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip"] }
 serde = { version = "1.0", features = ["derive"] }
