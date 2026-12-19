@@ -1,3 +1,585 @@
-fn main() {
-    println!("touchline {}", env!("CARGO_PKG_VERSION"));
+use std::env;
+use std::io;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use anyhow::{bail, Context, Result};
+use chrono::Utc;
+use clap::{Parser, Subcommand};
+use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::execute;
+use crossterm::terminal::{
+    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+};
+use futures::future::join_all;
+use futures::StreamExt;
+use ratatui::backend::CrosstermBackend;
+use ratatui::Terminal;
+use tokio::sync::mpsc;
+use tokio::time::{interval_at, Instant, MissedTickBehavior};
+
+use touchline::app::{App, AppAction, ViewMode};
+use touchline::config::{load_config, save_config, AppPaths, Config};
+use touchline::news::{effective_feeds, fetch_feed, merge_and_sort_articles, NewsArticle};
+use touchline::standings::{fetch_standings, Competition, CompetitionTable};
+use touchline::state::{load_state, save_state};
+use touchline::{ui, PLUGIN_ID};
+
+#[derive(Debug, Parser)]
+#[command(name = "touchline", version, about = "Herdr TUI football tracker")]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Commands>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Commands {
+    /// Launch the interactive Touchline TUI
+    Tui,
+    /// Open the Touchline dashboard pane inside Herdr
+    Open,
+    /// Open the quick-glance Touchline popup inside Herdr
+    Quick,
+    /// Print club standings & unread news count
+    Status,
+}
+
+enum BgEvent {
+    Standings(Competition, std::result::Result<CompetitionTable, String>),
+    News(Vec<NewsArticle>, Vec<String>),
+}
+
+struct BgMessage {
+    generation: u64,
+    event: BgEvent,
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    match cli.command.unwrap_or(Commands::Tui) {
+        Commands::Tui => run_tui().await,
+        Commands::Open => open_herdr_pane("dashboard"),
+        Commands::Quick => open_herdr_pane("quick"),
+        Commands::Status => run_status().await,
+    }
+}
+
+fn build_http_client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .user_agent(format!("touchline/{}", env!("CARGO_PKG_VERSION")))
+        .build()
+        .context("failed to build HTTP client")
+}
+
+fn open_herdr_pane(entrypoint: &str) -> Result<()> {
+    let herdr_bin = env::var("HERDR_BIN_PATH")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "herdr".to_string());
+
+    let status = Command::new(&herdr_bin)
+        .args([
+            "plugin",
+            "pane",
+            "open",
+            "--plugin",
+            PLUGIN_ID,
+            "--entrypoint",
+            entrypoint,
+        ])
+        .status()
+        .with_context(|| format!("failed to launch '{herdr_bin}'"))?;
+
+    if !status.success() {
+        bail!("'{herdr_bin} plugin pane open' exited with status {status}");
+    }
+
+    Ok(())
+}
+
+fn format_comp_status(label: &str, table: Option<&CompetitionTable>, team: &str) -> String {
+    match table.and_then(|t| t.find_team(team)) {
+        Some(row) => format!("{label} #{} ({} pts)", row.rank, row.points),
+        None => format!("{label} N/A"),
+    }
+}
+
+async fn run_status() -> Result<()> {
+    let paths = AppPaths::resolve();
+    let (config, _) = load_config(&paths.config_file())?;
+    let mut cache = load_state(&paths.state_file());
+    let client = build_http_client()?;
+
+    let (pl_res, ucl_res) = tokio::join!(
+        fetch_standings(&client, Competition::PremierLeague),
+        fetch_standings(&client, Competition::ChampionsLeague),
+    );
+
+    let mut updated = false;
+    if let Ok(table) = pl_res {
+        cache.premier_league = Some(table);
+        updated = true;
+    }
+    if let Ok(table) = ucl_res {
+        cache.champions_league = Some(table);
+        updated = true;
+    }
+    if updated {
+        cache.last_updated_unix = Some(Utc::now().timestamp());
+        save_state(&paths.state_file(), &cache)?;
+    }
+
+    let pl_str = format_comp_status("PL", cache.premier_league.as_ref(), &config.team);
+    let ucl_str = format_comp_status("UCL", cache.champions_league.as_ref(), &config.team);
+    let unread = cache
+        .articles
+        .iter()
+        .filter(|a| !cache.read_article_ids.contains(&a.id))
+        .count();
+
+    println!(
+        "{} | {} | {} | {} unread",
+        config.team, pl_str, ucl_str, unread
+    );
+
+    Ok(())
+}
+
+fn spawn_refresh(
+    client: reqwest::Client,
+    config: Config,
+    team_terms: Vec<String>,
+    tx: mpsc::UnboundedSender<BgMessage>,
+    generation: u64,
+) -> usize {
+    // 1. Premier League standings
+    {
+        let client = client.clone();
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let res = fetch_standings(&client, Competition::PremierLeague)
+                .await
+                .map_err(|err| err.to_string());
+            let _ = tx.send(BgMessage {
+                generation,
+                event: BgEvent::Standings(Competition::PremierLeague, res),
+            });
+        });
+    }
+
+    // 2. Champions League standings
+    {
+        let client = client.clone();
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let res = fetch_standings(&client, Competition::ChampionsLeague)
+                .await
+                .map_err(|err| err.to_string());
+            let _ = tx.send(BgMessage {
+                generation,
+                event: BgEvent::Standings(Competition::ChampionsLeague, res),
+            });
+        });
+    }
+
+    // 3. All configured RSS/Atom news feeds concurrently
+    {
+        let feeds = effective_feeds(&config);
+        tokio::spawn(async move {
+            let futs = feeds.iter().map(|feed| {
+                let client = client.clone();
+                let feed = feed.clone();
+                let terms = team_terms.clone();
+                async move {
+                    let name = feed.name.clone();
+                    let res = fetch_feed(&client, &feed, &terms).await;
+                    (name, res)
+                }
+            });
+
+            let results = join_all(futs).await;
+            let mut batches = Vec::new();
+            let mut warnings = Vec::new();
+
+            for (name, res) in results {
+                match res {
+                    Ok(articles) => batches.push(articles),
+                    Err(err) => warnings.push(format!("{name}: {err}")),
+                }
+            }
+
+            let merged = merge_and_sort_articles(batches);
+            let _ = tx.send(BgMessage {
+                generation,
+                event: BgEvent::News(merged, warnings),
+            });
+        });
+    }
+
+    3
+}
+
+fn open_url(url: &str) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = Command::new("open");
+        c.arg(url);
+        c
+    };
+
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.args(["/C", "start", "", url]);
+        c
+    };
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let mut cmd = {
+        let mut c = Command::new("xdg-open");
+        c.arg(url);
+        c
+    };
+
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| format!("failed to open URL in browser: {url}"))?;
+
+    Ok(())
+}
+
+fn handle_key(app: &mut App, key: KeyEvent) -> Vec<AppAction> {
+    if key.kind != KeyEventKind::Press {
+        return Vec::new();
+    }
+
+    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+        return vec![AppAction::Quit];
+    }
+
+    if app.team_picker_open {
+        return match key.code {
+            KeyCode::Esc => {
+                app.team_picker_open = false;
+                app.team_query.clear();
+                app.team_picker_selected = 0;
+                Vec::new()
+            }
+            KeyCode::Enter => app.confirm_team_picker(),
+            KeyCode::Up => {
+                app.move_up();
+                Vec::new()
+            }
+            KeyCode::Down => {
+                app.move_down();
+                Vec::new()
+            }
+            KeyCode::Backspace => {
+                app.team_query.pop();
+                app.team_picker_selected = 0;
+                Vec::new()
+            }
+            KeyCode::Char(c)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                app.team_query.push(c);
+                app.team_picker_selected = 0;
+                Vec::new()
+            }
+            _ => Vec::new(),
+        };
+    }
+
+    match key.code {
+        KeyCode::Char('q') => vec![AppAction::Quit],
+        KeyCode::Esc | KeyCode::Char('0') => {
+            app.view = ViewMode::Dashboard;
+            Vec::new()
+        }
+        KeyCode::Char('1') => {
+            app.open_full_table(Competition::PremierLeague);
+            Vec::new()
+        }
+        KeyCode::Char('2') => {
+            app.open_full_table(Competition::ChampionsLeague);
+            Vec::new()
+        }
+        KeyCode::Char('j') | KeyCode::Down => {
+            app.move_down();
+            Vec::new()
+        }
+        KeyCode::Char('k') | KeyCode::Up => {
+            app.move_up();
+            Vec::new()
+        }
+        KeyCode::Enter | KeyCode::Char('o') => {
+            if app.view == ViewMode::Dashboard {
+                vec![app.open_selected_article()]
+            } else {
+                Vec::new()
+            }
+        }
+        KeyCode::Char('m') => {
+            if app.view == ViewMode::Dashboard {
+                vec![app.toggle_selected_read()]
+            } else {
+                Vec::new()
+            }
+        }
+        KeyCode::Char('M') => vec![app.mark_all_read()],
+        KeyCode::Char('t') => {
+            app.team_picker_open = true;
+            app.team_query.clear();
+            app.team_picker_selected = 0;
+            Vec::new()
+        }
+        KeyCode::Char('r') => vec![AppAction::Refresh],
+        _ => Vec::new(),
+    }
+}
+
+async fn run_tui() -> Result<()> {
+    let paths = AppPaths::resolve();
+    let (config, config_existed) = load_config(&paths.config_file())?;
+    let cache = load_state(&paths.state_file());
+    let client = build_http_client()?;
+
+    let mut app = App::new(config, cache, !config_existed);
+
+    enable_raw_mode().context("failed to enable terminal raw mode")?;
+    let mut stdout = io::stdout();
+    if let Err(err) = execute!(stdout, EnterAlternateScreen) {
+        let _ = disable_raw_mode();
+        return Err(err).context("failed to enter alternate screen");
+    }
+
+    let backend = CrosstermBackend::new(stdout);
+    let mut terminal = match Terminal::new(backend) {
+        Ok(t) => t,
+        Err(err) => {
+            let _ = disable_raw_mode();
+            let _ = execute!(io::stdout(), LeaveAlternateScreen);
+            return Err(err).context("failed to initialize Ratatui terminal");
+        }
+    };
+
+    let run_result = run_event_loop(&mut terminal, &mut app, &paths, &client).await;
+
+    let _ = disable_raw_mode();
+    let _ = execute!(terminal.backend_mut(), LeaveAlternateScreen);
+    let _ = terminal.show_cursor();
+
+    run_result
+}
+
+async fn run_event_loop(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    app: &mut App,
+    paths: &AppPaths,
+    client: &reqwest::Client,
+) -> Result<()> {
+    let (bg_tx, mut bg_rx) = mpsc::unbounded_channel::<BgMessage>();
+    let mut events = EventStream::new();
+
+    let mut generation: u64 = 1;
+    app.refreshing = true;
+    app.warnings.clear();
+    let mut pending_tasks = spawn_refresh(
+        client.clone(),
+        app.config.clone(),
+        app.team_terms(),
+        bg_tx.clone(),
+        generation,
+    );
+
+    let refresh_period = Duration::from_secs(app.config.refresh_interval_secs.max(30));
+    let mut refresh_timer = interval_at(Instant::now() + refresh_period, refresh_period);
+    refresh_timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+    loop {
+        terminal.draw(|frame| ui::draw(frame, app))?;
+
+        tokio::select! {
+            maybe_event = events.next() => {
+                match maybe_event {
+                    Some(Ok(Event::Key(key))) => {
+                        let actions = handle_key(app, key);
+                        let mut should_quit = false;
+                        for action in actions {
+                            match action {
+                                AppAction::None => {}
+                                AppAction::Quit => {
+                                    should_quit = true;
+                                }
+                                AppAction::Refresh => {
+                                    generation += 1;
+                                    app.refreshing = true;
+                                    app.warnings.clear();
+                                    pending_tasks = spawn_refresh(
+                                        client.clone(),
+                                        app.config.clone(),
+                                        app.team_terms(),
+                                        bg_tx.clone(),
+                                        generation,
+                                    );
+                                }
+                                AppAction::OpenUrl(url) => {
+                                    if let Err(err) = open_url(&url) {
+                                        app.warnings.push(err.to_string());
+                                    }
+                                    if let Err(err) = save_state(&paths.state_file(), &app.to_state_cache()) {
+                                        app.warnings.push(format!("state save failed: {err}"));
+                                    }
+                                }
+                                AppAction::SaveConfig => {
+                                    if let Err(err) = save_config(&paths.config_file(), &app.config) {
+                                        app.warnings.push(format!("config save failed: {err}"));
+                                    }
+                                }
+                                AppAction::SaveState => {
+                                    if let Err(err) = save_state(&paths.state_file(), &app.to_state_cache()) {
+                                        app.warnings.push(format!("state save failed: {err}"));
+                                    }
+                                }
+                            }
+                        }
+                        if should_quit {
+                            break;
+                        }
+                    }
+                    Some(Ok(Event::Resize(_, _))) => {}
+                    Some(Ok(_)) => {}
+                    Some(Err(err)) => {
+                        app.warnings.push(format!("input error: {err}"));
+                    }
+                    None => break,
+                }
+            }
+            Some(msg) = bg_rx.recv() => {
+                if msg.generation != generation {
+                    continue;
+                }
+
+                pending_tasks = pending_tasks.saturating_sub(1);
+                if pending_tasks == 0 {
+                    app.refreshing = false;
+                }
+
+                match msg.event {
+                    BgEvent::Standings(comp, Ok(table)) => {
+                        match comp {
+                            Competition::PremierLeague => app.premier_league = Some(table),
+                            Competition::ChampionsLeague => app.champions_league = Some(table),
+                        }
+                        app.last_updated_unix = Some(Utc::now().timestamp());
+                        if let Err(err) = save_state(&paths.state_file(), &app.to_state_cache()) {
+                            app.warnings.push(format!("state save failed: {err}"));
+                        }
+                    }
+                    BgEvent::Standings(comp, Err(err)) => {
+                        app.warnings.push(format!("{}: {err}", comp.title()));
+                    }
+                    BgEvent::News(articles, warnings) => {
+                        if !articles.is_empty() || warnings.is_empty() {
+                            app.articles = articles;
+                            if app.articles.is_empty() {
+                                app.news_selected = 0;
+                            } else {
+                                app.news_selected = app.news_selected.min(app.articles.len() - 1);
+                            }
+                            app.last_updated_unix = Some(Utc::now().timestamp());
+                            if let Err(err) = save_state(&paths.state_file(), &app.to_state_cache()) {
+                                app.warnings.push(format!("state save failed: {err}"));
+                            }
+                        }
+                        app.warnings.extend(warnings);
+                    }
+                }
+            }
+            _ = refresh_timer.tick() => {
+                if !app.refreshing {
+                    generation += 1;
+                    app.refreshing = true;
+                    app.warnings.clear();
+                    pending_tasks = spawn_refresh(
+                        client.clone(),
+                        app.config.clone(),
+                        app.team_terms(),
+                        bg_tx.clone(),
+                        generation,
+                    );
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use touchline::state::AppStateCache;
+
+    fn press(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn handle_key_navigation_and_team_picker() {
+        let mut app = App::new(Config::default(), AppStateCache::default(), false);
+
+        assert_eq!(handle_key(&mut app, press(KeyCode::Char('1'))), Vec::new());
+        assert_eq!(app.view, ViewMode::FullTable(Competition::PremierLeague));
+
+        assert_eq!(handle_key(&mut app, press(KeyCode::Char('2'))), Vec::new());
+        assert_eq!(app.view, ViewMode::FullTable(Competition::ChampionsLeague));
+
+        assert_eq!(handle_key(&mut app, press(KeyCode::Esc)), Vec::new());
+        assert_eq!(app.view, ViewMode::Dashboard);
+
+        assert_eq!(
+            handle_key(&mut app, press(KeyCode::Char('r'))),
+            vec![AppAction::Refresh]
+        );
+
+        // Open team picker, type query, backspace, and cancel with Esc
+        assert_eq!(handle_key(&mut app, press(KeyCode::Char('t'))), Vec::new());
+        assert!(app.team_picker_open);
+
+        handle_key(&mut app, press(KeyCode::Char('L')));
+        handle_key(&mut app, press(KeyCode::Char('i')));
+        assert_eq!(app.team_query, "Li");
+
+        handle_key(&mut app, press(KeyCode::Backspace));
+        assert_eq!(app.team_query, "L");
+
+        handle_key(&mut app, press(KeyCode::Esc));
+        assert!(!app.team_picker_open);
+        assert!(app.team_query.is_empty());
+
+        // Quit with q and Ctrl+C
+        assert_eq!(
+            handle_key(&mut app, press(KeyCode::Char('q'))),
+            vec![AppAction::Quit]
+        );
+        assert_eq!(
+            handle_key(
+                &mut app,
+                KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)
+            ),
+            vec![AppAction::Quit]
+        );
+
+        // Release events are ignored
+        let mut release = press(KeyCode::Char('q'));
+        release.kind = KeyEventKind::Release;
+        assert!(handle_key(&mut app, release).is_empty());
+    }
 }
