@@ -40,6 +40,7 @@ export function parseEspnStandings(competition, json) {
       const rank = statNum("rank") || idx + 1;
       rows.push({
         teamId: String(team.id ?? ""),
+        logoUrl: String(team.logos?.[0]?.href ?? ""),
         rank,
         name: team.displayName ?? "Unknown",
         shortName: team.shortDisplayName ?? team.displayName ?? "Unknown",
@@ -161,11 +162,13 @@ export async function fetchAllData(config, existingPl, existingUcl) {
   const effectiveUcl = ucl ?? existingUcl;
   const terms = [config.team];
   let teamId = "";
+  let logoUrl = "";
   for (const t of [effectivePl, effectiveUcl]) {
     const idx = findTeamIndex(t, config.team);
     if (idx !== -1) {
       const r = t.rows[idx];
       if (!teamId && r.teamId) teamId = r.teamId;
+      if (!logoUrl && r.logoUrl) logoUrl = r.logoUrl;
       if (!terms.some((x) => x.toLowerCase() === r.shortName.toLowerCase())) terms.push(r.shortName);
       if (!terms.some((x) => x.toLowerCase() === r.name.toLowerCase())) terms.push(r.name);
     }
@@ -197,6 +200,8 @@ export async function fetchAllData(config, existingPl, existingUcl) {
     pl: effectivePl,
     ucl: effectiveUcl,
     matchday,
+    teamId,
+    logoUrl,
     articles,
     warnings,
     lastUpdated: Math.floor(Date.now() / 1000),

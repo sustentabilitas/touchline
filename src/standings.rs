@@ -33,6 +33,8 @@ impl Competition {
 pub struct TeamRow {
     #[serde(default)]
     pub team_id: String,
+    #[serde(default)]
+    pub logo_url: String,
     pub rank: u32,
     pub name: String,
     pub short_name: String,
@@ -129,6 +131,12 @@ struct EspnEntry {
 }
 
 #[derive(Debug, Deserialize)]
+struct EspnLogo {
+    #[serde(default)]
+    href: String,
+}
+
+#[derive(Debug, Deserialize)]
 struct EspnTeam {
     #[serde(default)]
     id: String,
@@ -138,6 +146,8 @@ struct EspnTeam {
     short_display_name: Option<String>,
     #[serde(default)]
     abbreviation: String,
+    #[serde(default)]
+    logos: Vec<EspnLogo>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -185,6 +195,13 @@ fn entry_to_team_row(idx: usize, entry: EspnEntry) -> TeamRow {
 
     TeamRow {
         team_id: entry.team.id,
+        logo_url: entry
+            .team
+            .logos
+            .into_iter()
+            .map(|l| l.href)
+            .find(|h| !h.is_empty())
+            .unwrap_or_default(),
         rank: stat_u32(&entry.stats, "rank").unwrap_or((idx + 1) as u32),
         name,
         short_name,
@@ -369,6 +386,7 @@ mod tests {
     fn context_rows_highlights_matched_team() {
         let make_row = |rank: u32, name: &str, short: &str, abbr: &str| TeamRow {
             team_id: rank.to_string(),
+            logo_url: String::new(),
             rank,
             name: name.to_string(),
             short_name: short.to_string(),

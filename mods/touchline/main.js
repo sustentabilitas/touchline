@@ -1,6 +1,7 @@
-import { View, div } from "gpui-kit";
+import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
-import { theme, exec, checking, window as appWindow, props, closeOverlay } from "herdr";
+import { theme, exec, checking, appHome, window as appWindow, props, closeOverlay } from "herdr";
+import * as fs from "fs/promises";
 import {
   loadConfig,
   saveConfig,
@@ -75,6 +76,7 @@ export default class Touchline extends View {
     this.input = null;
     this.inputValue = "";
     this.inputFocused = false;
+    this.logoRelPath = null;
     this.scroll = ScrollHandle.new();
     this.handle = cx.focus_handle();
 
@@ -106,12 +108,39 @@ export default class Touchline extends View {
       };
       this.warnings = res.warnings ?? [];
       saveCache(this.cache);
+      if (res.teamId && res.logoUrl) {
+        this.ensureLogoCached(res.teamId, res.logoUrl, cx);
+      }
     } catch (err) {
       this.warnings = [String(err?.message ?? err)];
     } finally {
       this.refreshing = false;
       cx.notify();
     }
+  }
+
+  ensureLogoCached(teamId, logoUrl, cx) {
+    if (checking() || !teamId || !logoUrl) return;
+    const rel = `data/touchline-logo-${teamId}.png`;
+    if (this.logoRelPath === rel) return;
+    cx.spawn(async (c) => {
+      try {
+        const home = appHome();
+        const dir = `${home}/data`;
+        const fullPath = `${home}/${rel}`;
+        try {
+          await fs.stat(fullPath);
+        } catch {
+          const resp = await fetch(logoUrl);
+          if (!resp.ok) return;
+          const bytes = new Uint8Array(await resp.arrayBuffer());
+          await fs.mkdir(dir, { recursive: true });
+          await fs.writeFile(fullPath, bytes);
+        }
+        this.logoRelPath = rel;
+        c.notify();
+      } catch {}
+    });
   }
 
   openInput(mode, cx) {
@@ -282,6 +311,9 @@ export default class Touchline extends View {
       .border_b_1()
       .border_color(t.border)
       .bg(t.surface)
+      .when(Boolean(this.logoRelPath), (el) =>
+        el.child(image(this.logoRelPath).w(22).h(22))
+      )
       .child(
         div()
           .text_size(13)

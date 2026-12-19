@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 use tap::{Pipe, Tap};
 
 use crate::config::Config;
+use crate::logo::LogoCells;
 use crate::matchday::MatchdayInfo;
 use crate::news::NewsArticle;
 use crate::standings::{Competition, CompetitionTable};
@@ -64,6 +65,7 @@ pub struct App {
     pub premier_league: Option<CompetitionTable>,
     pub champions_league: Option<CompetitionTable>,
     pub matchday: Option<MatchdayInfo>,
+    pub logo: Option<LogoCells>,
     pub articles: Vec<NewsArticle>,
     pub read_ids: HashSet<String>,
     pub last_updated_unix: Option<i64>,
@@ -84,6 +86,7 @@ impl App {
             premier_league: cache.premier_league,
             champions_league: cache.champions_league,
             matchday: cache.matchday,
+            logo: None,
             articles: cache.articles,
             read_ids: cache.read_article_ids,
             last_updated_unix: cache.last_updated_unix,
@@ -141,6 +144,19 @@ impl App {
                     .find_team(&self.config.team)
                     .map(|row| row.team_id.clone())
                     .filter(|id| !id.is_empty())
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn resolved_logo_url(&self) -> String {
+        [&self.premier_league, &self.champions_league]
+            .into_iter()
+            .flatten()
+            .find_map(|table| {
+                table
+                    .find_team(&self.config.team)
+                    .map(|row| row.logo_url.clone())
+                    .filter(|url| !url.is_empty())
             })
             .unwrap_or_default()
     }
@@ -332,6 +348,7 @@ mod tests {
     fn sample_row(rank: u32, name: &str, short_name: &str, abbr: &str) -> TeamRow {
         TeamRow {
             team_id: rank.to_string(),
+            logo_url: String::new(),
             rank,
             name: name.to_string(),
             short_name: short_name.to_string(),

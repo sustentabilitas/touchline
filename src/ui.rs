@@ -35,10 +35,11 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let now_unix = Utc::now().timestamp();
     let area = frame.area();
 
+    let header_height = if app.logo.is_some() { 3 } else { 1 };
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(1),
+            Constraint::Length(header_height),
             Constraint::Min(10),
             Constraint::Length(1),
         ])
@@ -107,7 +108,21 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect, now_unix: i64) {
         Span::styled(status_text, status_style),
     ]);
 
-    frame.render_widget(Paragraph::new(header), area);
+    if let Some(ref logo) = app.logo {
+        let cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Length(logo.width as u16 + 2), Constraint::Min(10)])
+            .split(area);
+        frame.render_widget(Paragraph::new(logo.to_lines()), cols[0]);
+        let title_lines = vec![
+            Line::from(""),
+            header,
+            Line::from(""),
+        ];
+        frame.render_widget(Paragraph::new(title_lines), cols[1]);
+    } else {
+        frame.render_widget(Paragraph::new(header), area);
+    }
 }
 
 fn draw_dashboard(frame: &mut Frame, app: &App, area: Rect, now_unix: i64) {
@@ -812,6 +827,7 @@ mod tests {
     fn sample_row(rank: u32, name: &str, short_name: &str, abbr: &str) -> TeamRow {
         TeamRow {
             team_id: rank.to_string(),
+            logo_url: String::new(),
             rank,
             name: name.to_string(),
             short_name: short_name.to_string(),

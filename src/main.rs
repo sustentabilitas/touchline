@@ -20,6 +20,7 @@ use tokio::time::{interval_at, Instant, MissedTickBehavior};
 
 use touchline::app::{App, AppAction, ViewMode};
 use touchline::config::{load_config, save_config, AppPaths, Config};
+use touchline::logo::{fetch_or_load_logo, LogoCells};
 use touchline::matchday::{fetch_matchday, format_countdown, MatchdayInfo};
 use touchline::news::{effective_feeds, fetch_feed, merge_and_sort_articles, NewsArticle};
 use touchline::standings::{fetch_standings, Competition, CompetitionTable};
@@ -49,6 +50,7 @@ enum BgEvent {
     Standings(Competition, std::result::Result<CompetitionTable, String>),
     News(Vec<NewsArticle>, Vec<String>),
     Matchday(Box<MatchdayInfo>),
+    Logo(Option<LogoCells>),
 }
 
 struct BgMessage {
@@ -181,6 +183,23 @@ async fn run_status() -> Result<()> {
     );
 
     Ok(())
+}
+
+fn spawn_logo(
+    client: reqwest::Client,
+    state_dir: std::path::PathBuf,
+    team_id: String,
+    logo_url: String,
+    tx: mpsc::UnboundedSender<BgMessage>,
+    generation: u64,
+) {
+    tokio::spawn(async move {
+        let logo = fetch_or_load_logo(&client, &state_dir, &team_id, &logo_url).await;
+        let _ = tx.send(BgMessage {
+            generation,
+            event: BgEvent::Logo(logo),
+        });
+    });
 }
 
 fn spawn_matchday(
@@ -451,6 +470,7 @@ async fn run_event_loop(
 
     let mut generation: u64 = 1;
     let mut matchday_fetched_with_id = !app.resolved_team_id().is_empty();
+    let mut logo_fetched_with_id = !app.resolved_team_id().is_empty();
     app.refreshing = true;
     app.warnings.clear();
     let mut pending_tasks = spawn_refresh(
@@ -461,6 +481,16 @@ async fn run_event_loop(
         bg_tx.clone(),
         generation,
     );
+    if logo_fetched_with_id {
+        spawn_logo(
+            client.clone(),
+            paths.state_dir.clone(),
+            app.resolved_team_id(),
+            app.resolved_logo_url(),
+            bg_tx.clone(),
+            generation,
+        );
+    }
 
     let refresh_period = Duration::from_secs(app.config.refresh_interval_secs.max(30));
     let mut refresh_timer = interval_at(Instant::now() + refresh_period, refresh_period);
@@ -488,6 +518,8 @@ async fn run_event_loop(
                                 AppAction::Refresh => {
                                     generation += 1;
                                     matchday_fetched_with_id = !app.resolved_team_id().is_empty();
+                                    logo_fetched_with_id = !app.resolved_team_id().is_empty();
+                                    app.logo = None;
                                     app.refreshing = true;
                                     app.warnings.clear();
                                     pending_tasks = spawn_refresh(
@@ -498,6 +530,16 @@ async fn run_event_loop(
                                         bg_tx.clone(),
                                         generation,
                                     );
+                                    if logo_fetched_with_id {
+                                        spawn_logo(
+                                            client.clone(),
+                                            paths.state_dir.clone(),
+                                            app.resolved_team_id(),
+                                            app.resolved_logo_url(),
+                                            bg_tx.clone(),
+                                            generation,
+                                        );
+                                    }
                                 }
                                 AppAction::OpenUrl(url) => {
                                     if let Err(err) = open_url(&url) {
@@ -561,6 +603,21 @@ async fn run_event_loop(
                                 );
                             }
                         }
+                        if !logo_fetched_with_id {
+                            let resolved_id = app.resolved_team_id();
+                            let resolved_url = app.resolved_logo_url();
+                            if !resolved_id.is_empty() && !resolved_url.is_empty() {
+                                logo_fetched_with_id = true;
+                                spawn_logo(
+                                    client.clone(),
+                                    paths.state_dir.clone(),
+                                    resolved_id,
+                                    resolved_url,
+                                    bg_tx.clone(),
+                                    generation,
+                                );
+                            }
+                        }
                         app.last_updated_unix = Some(Utc::now().timestamp());
                         if let Err(err) = save_state(&paths.state_file(), &app.to_state_cache()) {
                             app.warnings.push(format!("state save failed: {err}"));
@@ -590,6 +647,9 @@ async fn run_event_loop(
                         if let Err(err) = save_state(&paths.state_file(), &app.to_state_cache()) {
                             app.warnings.push(format!("state save failed: {err}"));
                         }
+                    }
+                    BgEvent::Logo(logo) => {
+                        app.logo = logo;
                     }
                 }
             }
