@@ -1,0 +1,458 @@
+use std::collections::{BTreeMap, HashSet};
+
+use crate::config::Config;
+use crate::news::NewsArticle;
+use crate::standings::{Competition, CompetitionTable};
+use crate::state::AppStateCache;
+
+const FALLBACK_TEAMS: &[&str] = &[
+    "AC Milan",
+    "Arsenal",
+    "Aston Villa",
+    "Atletico Madrid",
+    "Barcelona",
+    "Bayer Leverkusen",
+    "Bayern Munich",
+    "Benfica",
+    "Borussia Dortmund",
+    "Bournemouth",
+    "Brentford",
+    "Brighton & Hove Albion",
+    "Celtic",
+    "Chelsea",
+    "Crystal Palace",
+    "Everton",
+    "Fulham",
+    "Inter Milan",
+    "Juventus",
+    "Liverpool",
+    "Manchester City",
+    "Manchester United",
+    "Newcastle United",
+    "Nottingham Forest",
+    "Paris Saint-Germain",
+    "PSV Eindhoven",
+    "Real Madrid",
+    "Sporting CP",
+    "Tottenham Hotspur",
+    "West Ham United",
+    "Wolverhampton Wanderers",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewMode {
+    Dashboard,
+    FullTable(Competition),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppAction {
+    None,
+    Quit,
+    Refresh,
+    OpenUrl(String),
+    SaveConfig,
+    SaveState,
+}
+
+#[derive(Debug, Clone)]
+pub struct App {
+    pub config: Config,
+    pub premier_league: Option<CompetitionTable>,
+    pub champions_league: Option<CompetitionTable>,
+    pub articles: Vec<NewsArticle>,
+    pub read_ids: HashSet<String>,
+    pub last_updated_unix: Option<i64>,
+    pub view: ViewMode,
+    pub news_selected: usize,
+    pub table_selected: usize,
+    pub refreshing: bool,
+    pub warnings: Vec<String>,
+    pub team_picker_open: bool,
+    pub team_query: String,
+    pub team_picker_selected: usize,
+}
+
+impl App {
+    pub fn new(config: Config, cache: AppStateCache, open_picker_on_start: bool) -> Self {
+        Self {
+            config,
+            premier_league: cache.premier_league,
+            champions_league: cache.champions_league,
+            articles: cache.articles,
+            read_ids: cache.read_article_ids,
+            last_updated_unix: cache.last_updated_unix,
+            view: ViewMode::Dashboard,
+            news_selected: 0,
+            table_selected: 0,
+            refreshing: false,
+            warnings: Vec::new(),
+            team_picker_open: open_picker_on_start,
+            team_query: String::new(),
+            team_picker_selected: 0,
+        }
+    }
+
+    pub fn to_state_cache(&self) -> AppStateCache {
+        AppStateCache {
+            premier_league: self.premier_league.clone(),
+            champions_league: self.champions_league.clone(),
+            articles: self.articles.clone(),
+            last_updated_unix: self.last_updated_unix,
+            read_article_ids: self.read_ids.clone(),
+        }
+    }
+
+    pub fn unread_count(&self) -> usize {
+        self.articles
+            .iter()
+            .filter(|article| !self.read_ids.contains(&article.id))
+            .count()
+    }
+
+    pub fn is_read(&self, id: &str) -> bool {
+        self.read_ids.contains(id)
+    }
+
+    pub fn selected_article(&self) -> Option<&NewsArticle> {
+        self.articles.get(self.news_selected)
+    }
+
+    pub fn active_table(&self) -> Option<&CompetitionTable> {
+        match self.view {
+            ViewMode::FullTable(Competition::PremierLeague) => self.premier_league.as_ref(),
+            ViewMode::FullTable(Competition::ChampionsLeague) => self.champions_league.as_ref(),
+            ViewMode::Dashboard => None,
+        }
+    }
+
+    pub fn team_terms(&self) -> Vec<String> {
+        let mut terms = Vec::new();
+        let mut seen = HashSet::new();
+
+        let mut push_unique = |term: &str| {
+            let trimmed = term.trim();
+            if !trimmed.is_empty() && seen.insert(trimmed.to_lowercase()) {
+                terms.push(trimmed.to_string());
+            }
+        };
+
+        push_unique(&self.config.team);
+
+        for table in [&self.premier_league, &self.champions_league]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(row) = table.find_team(&self.config.team) {
+                push_unique(&row.short_name);
+                push_unique(&row.name);
+            }
+        }
+
+        terms
+    }
+
+    pub fn filtered_picker_teams(&self) -> Vec<String> {
+        let mut unique_names: BTreeMap<String, String> = BTreeMap::new();
+
+        for table in [&self.premier_league, &self.champions_league]
+            .into_iter()
+            .flatten()
+        {
+            for row in &table.rows {
+                let name = row.name.trim();
+                if !name.is_empty() {
+                    unique_names
+                        .entry(name.to_lowercase())
+                        .or_insert_with(|| name.to_string());
+                }
+            }
+        }
+
+        if unique_names.is_empty() {
+            for &name in FALLBACK_TEAMS {
+                unique_names
+                    .entry(name.to_lowercase())
+                    .or_insert_with(|| name.to_string());
+            }
+        }
+
+        let needle = self.team_query.trim().to_lowercase();
+        let mut teams: Vec<String> = unique_names
+            .into_values()
+            .filter(|name| needle.is_empty() || name.to_lowercase().contains(&needle))
+            .collect();
+
+        teams.sort_by_key(|name| name.to_lowercase());
+        teams
+    }
+
+    pub fn move_down(&mut self) {
+        if self.team_picker_open {
+            let len = self.filtered_picker_teams().len();
+            if len > 0 {
+                self.team_picker_selected = (self.team_picker_selected + 1).min(len - 1);
+            }
+            return;
+        }
+
+        match self.view {
+            ViewMode::Dashboard => {
+                let len = self.articles.len();
+                if len > 0 {
+                    self.news_selected = (self.news_selected + 1).min(len - 1);
+                }
+            }
+            ViewMode::FullTable(_) => {
+                let len = self.active_table().map(|t| t.rows.len()).unwrap_or(0);
+                if len > 0 {
+                    self.table_selected = (self.table_selected + 1).min(len - 1);
+                }
+            }
+        }
+    }
+
+    pub fn move_up(&mut self) {
+        if self.team_picker_open {
+            self.team_picker_selected = self.team_picker_selected.saturating_sub(1);
+            return;
+        }
+
+        match self.view {
+            ViewMode::Dashboard => {
+                self.news_selected = self.news_selected.saturating_sub(1);
+            }
+            ViewMode::FullTable(_) => {
+                self.table_selected = self.table_selected.saturating_sub(1);
+            }
+        }
+    }
+
+    pub fn open_full_table(&mut self, comp: Competition) {
+        self.view = ViewMode::FullTable(comp);
+        self.table_selected = self
+            .active_table()
+            .and_then(|table| table.find_team_index(&self.config.team))
+            .unwrap_or(0);
+    }
+
+    pub fn toggle_selected_read(&mut self) -> AppAction {
+        let Some(article) = self.selected_article() else {
+            return AppAction::None;
+        };
+
+        let id = article.id.clone();
+        if !self.read_ids.remove(&id) {
+            self.read_ids.insert(id);
+        }
+        AppAction::SaveState
+    }
+
+    pub fn mark_all_read(&mut self) -> AppAction {
+        let mut changed = false;
+        for article in &self.articles {
+            if self.read_ids.insert(article.id.clone()) {
+                changed = true;
+            }
+        }
+
+        if changed {
+            AppAction::SaveState
+        } else {
+            AppAction::None
+        }
+    }
+
+    pub fn open_selected_article(&mut self) -> AppAction {
+        let Some(article) = self.selected_article() else {
+            return AppAction::None;
+        };
+
+        let id = article.id.clone();
+        let url = article.url.trim().to_string();
+        self.read_ids.insert(id);
+
+        if !url.is_empty() {
+            AppAction::OpenUrl(url)
+        } else {
+            AppAction::SaveState
+        }
+    }
+
+    pub fn confirm_team_picker(&mut self) -> Vec<AppAction> {
+        let candidates = self.filtered_picker_teams();
+        let chosen = if !candidates.is_empty() {
+            let idx = self.team_picker_selected.min(candidates.len() - 1);
+            Some(candidates[idx].clone())
+        } else {
+            let trimmed = self.team_query.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        };
+
+        self.team_picker_open = false;
+        self.team_query.clear();
+        self.team_picker_selected = 0;
+
+        if let Some(new_team) = chosen {
+            if new_team != self.config.team {
+                self.config.team = new_team;
+                return vec![AppAction::SaveConfig, AppAction::Refresh];
+            }
+        }
+
+        Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::standings::TeamRow;
+
+    fn sample_article(id: &str, url: &str) -> NewsArticle {
+        NewsArticle {
+            id: id.to_string(),
+            title: format!("Headline {id}"),
+            url: url.to_string(),
+            source: "BBC Sport".to_string(),
+            summary: "Summary".to_string(),
+            published_unix: Some(1_735_000_000),
+        }
+    }
+
+    fn sample_row(rank: u32, name: &str, short_name: &str, abbr: &str) -> TeamRow {
+        TeamRow {
+            rank,
+            name: name.to_string(),
+            short_name: short_name.to_string(),
+            abbreviation: abbr.to_string(),
+            played: 10,
+            won: 7,
+            drawn: 2,
+            lost: 1,
+            gf: 20,
+            ga: 8,
+            gd: 12,
+            points: 23,
+        }
+    }
+
+    #[test]
+    fn read_unread_and_open_article_transitions() {
+        let cache = AppStateCache {
+            articles: vec![
+                sample_article("a1", "https://example.com/a1"),
+                sample_article("a2", ""),
+                sample_article("a3", "https://example.com/a3"),
+            ],
+            ..Default::default()
+        };
+
+        let mut app = App::new(Config::default(), cache, false);
+        assert_eq!(app.unread_count(), 3);
+        assert!(!app.is_read("a1"));
+
+        // Opening article with URL marks read and returns OpenUrl
+        let action = app.open_selected_article();
+        assert_eq!(
+            action,
+            AppAction::OpenUrl("https://example.com/a1".to_string())
+        );
+        assert!(app.is_read("a1"));
+        assert_eq!(app.unread_count(), 2);
+
+        // Toggling read on selected article marks it unread again
+        assert_eq!(app.toggle_selected_read(), AppAction::SaveState);
+        assert!(!app.is_read("a1"));
+        assert_eq!(app.unread_count(), 3);
+
+        // Move down to article without URL and open -> marks read and returns SaveState
+        app.move_down();
+        assert_eq!(app.selected_article().map(|a| a.id.as_str()), Some("a2"));
+        assert_eq!(app.open_selected_article(), AppAction::SaveState);
+        assert!(app.is_read("a2"));
+        assert_eq!(app.unread_count(), 2);
+
+        // Mark all read -> marks remaining unread articles and returns SaveState
+        assert_eq!(app.mark_all_read(), AppAction::SaveState);
+        assert_eq!(app.unread_count(), 0);
+        assert!(app.is_read("a1"));
+        assert!(app.is_read("a2"));
+        assert!(app.is_read("a3"));
+
+        // Marking all read again when already read is a no-op
+        assert_eq!(app.mark_all_read(), AppAction::None);
+
+        // State cache round-trip preserves read IDs
+        let saved = app.to_state_cache();
+        assert_eq!(saved.read_article_ids.len(), 3);
+    }
+
+    #[test]
+    fn team_picker_updates_config_and_triggers_refresh() {
+        let pl = CompetitionTable {
+            competition: Competition::PremierLeague,
+            rows: vec![
+                sample_row(1, "Liverpool", "Liverpool", "LIV"),
+                sample_row(2, "Arsenal", "Arsenal", "ARS"),
+                sample_row(3, "Manchester City", "Man City", "MCI"),
+            ],
+        };
+        let ucl = CompetitionTable {
+            competition: Competition::ChampionsLeague,
+            rows: vec![
+                sample_row(1, "Liverpool", "Liverpool", "LIV"),
+                sample_row(2, "Real Madrid", "Real Madrid", "RMA"),
+            ],
+        };
+
+        let cache = AppStateCache {
+            premier_league: Some(pl),
+            champions_league: Some(ucl),
+            ..Default::default()
+        };
+
+        let mut app = App::new(Config::default(), cache, true);
+        assert!(app.team_picker_open);
+        assert_eq!(app.config.team, "Arsenal");
+
+        // Unique sorted clubs from PL + UCL
+        assert_eq!(
+            app.filtered_picker_teams(),
+            vec!["Arsenal", "Liverpool", "Manchester City", "Real Madrid"]
+        );
+
+        // Filter to Manchester City and confirm
+        app.team_query = "city".to_string();
+        assert_eq!(app.filtered_picker_teams(), vec!["Manchester City"]);
+        let actions = app.confirm_team_picker();
+        assert_eq!(actions, vec![AppAction::SaveConfig, AppAction::Refresh]);
+        assert!(!app.team_picker_open);
+        assert!(app.team_query.is_empty());
+        assert_eq!(app.config.team, "Manchester City");
+
+        // team_terms includes configured team + short_name deduplicated
+        assert_eq!(app.team_terms(), vec!["Manchester City", "Man City"]);
+
+        // open_full_table selects the club's row in PL
+        app.open_full_table(Competition::PremierLeague);
+        assert_eq!(app.view, ViewMode::FullTable(Competition::PremierLeague));
+        assert_eq!(app.table_selected, 2);
+
+        // Re-confirming the same team produces no actions
+        app.team_picker_open = true;
+        app.team_query = "Manchester City".to_string();
+        assert!(app.confirm_team_picker().is_empty());
+
+        // Custom team query not in tables falls back to trimmed query
+        app.team_picker_open = true;
+        app.team_query = "  Wrexham  ".to_string();
+        let actions = app.confirm_team_picker();
+        assert_eq!(actions, vec![AppAction::SaveConfig, AppAction::Refresh]);
+        assert_eq!(app.config.team, "Wrexham");
+    }
+}
