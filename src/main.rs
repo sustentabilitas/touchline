@@ -42,8 +42,15 @@ enum Commands {
     Open,
     /// Open the quick-glance Touchline popup inside Herdr
     Quick,
-    /// Print club standings & unread news count
-    Status,
+    /// Print club standings, live score/next fixture & unread news count
+    Status {
+        /// Compact one-liner for status bars and workspace chrome
+        #[arg(short, long)]
+        compact: bool,
+        /// Focus output on live match status (shows live score or next kickoff)
+        #[arg(short, long)]
+        live: bool,
+    },
 }
 
 enum BgEvent {
@@ -65,7 +72,7 @@ async fn main() -> Result<()> {
         Commands::Tui => run_tui().await,
         Commands::Open => open_herdr_pane("dashboard"),
         Commands::Quick => open_herdr_pane("quick"),
-        Commands::Status => run_status().await,
+        Commands::Status { compact, live } => run_status(compact, live).await,
     }
 }
 
@@ -110,7 +117,121 @@ fn format_comp_status(label: &str, table: Option<&CompetitionTable>, team: &str)
     }
 }
 
-async fn run_status() -> Result<()> {
+#[derive(Clone, Copy)]
+struct StatusFormat {
+    compact: bool,
+    live_only: bool,
+}
+
+fn format_status_line(
+    team: &str,
+    pl: Option<&CompetitionTable>,
+    ucl: Option<&CompetitionTable>,
+    matchday: &MatchdayInfo,
+    unread: usize,
+    now_unix: i64,
+    fmt: StatusFormat,
+) -> String {
+    let (compact, live_only) = (fmt.compact, fmt.live_only);
+    let abbr = [pl, ucl]
+        .into_iter()
+        .flatten()
+        .find_map(|t| {
+            t.find_team(team)
+                .map(|r| r.abbreviation.clone())
+                .filter(|a| !a.is_empty())
+        })
+        .unwrap_or_else(|| team.chars().take(3).collect::<String>().to_uppercase());
+
+    if live_only {
+        if let Some(ref live) = matchday.live {
+            let scorer = live
+                .events
+                .iter()
+                .rev()
+                .find(|e| !e.is_red_card)
+                .map(|e| format!(" · ⚽ {} {}", e.player, e.minute))
+                .unwrap_or_default();
+            return if compact {
+                format!(
+                    "● LIVE {} {}-{} ({})",
+                    abbr, live.home_score, live.away_score, live.clock
+                )
+            } else {
+                format!(
+                    "● LIVE {} · {} {}–{} {}{}",
+                    live.clock, live.home_team, live.home_score, live.away_score, live.away_team, scorer
+                )
+            };
+        }
+        return if let Some(ref next) = matchday.next_fixture {
+            let cd = format_countdown(next.kickoff_unix, now_unix);
+            if compact {
+                format!("{abbr} Next: {} ({cd})", next.away_team)
+            } else {
+                format!("No live match · Next: {} vs {} ({cd})", next.home_team, next.away_team)
+            }
+        } else if compact {
+            format!("{abbr} Idle")
+        } else {
+            format!("{team}: No live or upcoming PL/UCL match")
+        };
+    }
+
+    if compact {
+        let rank_tag = pl
+            .and_then(|t| t.find_team(team))
+            .map(|r| format!("#{} PL", r.rank))
+            .or_else(|| {
+                ucl.and_then(|t| t.find_team(team))
+                    .map(|r| format!("#{} UCL", r.rank))
+            })
+            .unwrap_or_else(|| "—".to_string());
+        let match_part = if let Some(ref live) = matchday.live {
+            format!(" · LIVE {}-{} ({})", live.home_score, live.away_score, live.clock)
+        } else if let Some(ref next) = matchday.next_fixture {
+            let cd = format_countdown(next.kickoff_unix, now_unix);
+            format!(" · Next ({cd})")
+        } else {
+            String::new()
+        };
+        let unread_part = if unread > 0 {
+            format!(" · ●{unread}")
+        } else {
+            String::new()
+        };
+        return format!("{abbr} {rank_tag}{match_part}{unread_part}");
+    }
+
+    let pl_str = format_comp_status("PL", pl, team);
+    let ucl_str = format_comp_status("UCL", ucl, team);
+    let match_str = if let Some(ref live) = matchday.live {
+        format!(
+            " | LIVE {} {} {}-{} {}",
+            live.clock, live.home_team, live.home_score, live.away_score, live.away_team
+        )
+    } else if let Some(ref next) = matchday.next_fixture {
+        let cd = format_countdown(next.kickoff_unix, now_unix);
+        format!(" | Next: {} vs {} ({cd})", next.home_team, next.away_team)
+    } else {
+        String::new()
+    };
+    let form_str = if matchday.recent_form.is_empty() {
+        String::new()
+    } else {
+        let letters: String = matchday
+            .recent_form
+            .iter()
+            .map(|m| m.result.letter())
+            .collect::<Vec<_>>()
+            .join("");
+        format!(" | Form: {letters}")
+    };
+
+    format!("{team} | {pl_str} | {ucl_str}{match_str}{form_str} | {unread} unread")
+}
+
+async fn run_status(compact: bool, live_only: bool) -> Result<()> {
     let paths = AppPaths::resolve();
     let (config, _) = load_config(&paths.config_file())?;
     let mut cache = load_state(&paths.state_file());
@@ -146,41 +267,25 @@ async fn run_status() -> Result<()> {
         save_state(&paths.state_file(), &cache)?;
     }
 
-    let pl_str = format_comp_status("PL", cache.premier_league.as_ref(), &config.team);
-    let ucl_str = format_comp_status("UCL", cache.champions_league.as_ref(), &config.team);
     let unread = cache
         .articles
         .iter()
         .filter(|a| !cache.read_article_ids.contains(&a.id))
         .count();
 
-    let match_str = if let Some(ref live) = matchday.live {
-        format!(
-            " | LIVE {} {} {}-{} {}",
-            live.clock, live.home_team, live.home_score, live.away_score, live.away_team
-        )
-    } else if let Some(ref next) = matchday.next_fixture {
-        let cd = format_countdown(next.kickoff_unix, Utc::now().timestamp());
-        format!(" | Next: {} vs {} ({cd})", next.home_team, next.away_team)
-    } else {
-        String::new()
-    };
-    let form_str = if matchday.recent_form.is_empty() {
-        String::new()
-    } else {
-        let letters: String = matchday
-            .recent_form
-            .iter()
-            .map(|m| m.result.letter())
-            .collect::<Vec<_>>()
-            .join("");
-        format!(" | Form: {letters}")
-    };
-
-    println!(
-        "{} | {} | {}{}{} | {} unread",
-        config.team, pl_str, ucl_str, match_str, form_str, unread
+    let line = format_status_line(
+        &config.team,
+        cache.premier_league.as_ref(),
+        cache.champions_league.as_ref(),
+        &matchday,
+        unread,
+        Utc::now().timestamp(),
+        StatusFormat {
+            compact,
+            live_only,
+        },
     );
+    println!("{line}");
 
     Ok(())
 }
@@ -746,5 +851,91 @@ mod tests {
         let mut release = press(KeyCode::Char('q'));
         release.kind = KeyEventKind::Release;
         assert!(handle_key(&mut app, release).is_empty());
+    }
+
+    #[test]
+    fn format_status_line_supports_compact_and_live_flags() {
+        use touchline::matchday::{LiveMatch, MatchEventNote};
+        use touchline::standings::TeamRow;
+
+        let pl = CompetitionTable {
+            competition: Competition::PremierLeague,
+            rows: vec![TeamRow {
+                team_id: "359".into(),
+                logo_url: String::new(),
+                rank: 1,
+                name: "Arsenal".into(),
+                short_name: "Arsenal".into(),
+                abbreviation: "ARS".into(),
+                played: 15,
+                won: 10,
+                drawn: 4,
+                lost: 1,
+                gf: 25,
+                ga: 12,
+                gd: 13,
+                points: 34,
+            }],
+        };
+        let md = MatchdayInfo {
+            live: Some(LiveMatch {
+                event_id: "401".into(),
+                competition: Competition::PremierLeague,
+                clock: "67'".into(),
+                home_team: "Arsenal".into(),
+                away_team: "Man Utd".into(),
+                home_score: 2,
+                away_score: 1,
+                events: vec![MatchEventNote {
+                    minute: "61'".into(),
+                    player: "D. Rice".into(),
+                    is_red_card: false,
+                }],
+            }),
+            ..Default::default()
+        };
+
+        let compact = format_status_line(
+            "Arsenal",
+            Some(&pl),
+            None,
+            &md,
+            3,
+            1_700_000_000,
+            StatusFormat {
+                compact: true,
+                live_only: false,
+            },
+        );
+        assert_eq!(compact, "ARS #1 PL · LIVE 2-1 (67') · ●3");
+
+        let live_full = format_status_line(
+            "Arsenal",
+            Some(&pl),
+            None,
+            &md,
+            3,
+            1_700_000_000,
+            StatusFormat {
+                compact: false,
+                live_only: true,
+            },
+        );
+        assert!(live_full.contains("● LIVE 67'"));
+        assert!(live_full.contains("D. Rice 61'"));
+
+        let live_compact = format_status_line(
+            "Arsenal",
+            Some(&pl),
+            None,
+            &md,
+            3,
+            1_700_000_000,
+            StatusFormat {
+                compact: true,
+                live_only: true,
+            },
+        );
+        assert_eq!(live_compact, "● LIVE ARS 2-1 (67')");
     }
 }
