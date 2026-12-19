@@ -1,0 +1,23 @@
+[package]
+name = "touchline"
+version = "0.1.0"
+edition = "2021"
+description = "Herdr TUI plugin tracking your football club in the Premier League, Champions League, and live team news"
+
+[dependencies]
+anyhow = "1.0"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.5", features = ["derive"] }
+crossterm = { version = "0.28", features = ["event-stream"] }
+dirs = "6.0"
+feed-rs = "2.3"
+futures = "0.3"
+ratatui = "0.29"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.43", features = ["full"] }
+toml = "0.8"
+
+[dev-dependencies]
+tempfile = "3.15"

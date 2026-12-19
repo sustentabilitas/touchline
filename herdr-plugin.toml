@@ -1,0 +1,41 @@
+id = "sustentabilitas.touchline"
+name = "Touchline"
+version = "0.1.0"
+min_herdr_version = "0.7.0"
+description = "Track your club in the Premier League & Champions League with live team news"
+platforms = ["linux", "macos", "windows"]
+
+[[build]]
+command = ["cargo", "build", "--release"]
+
+[[panes]]
+id = "dashboard"
+title = "Touchline"
+placement = "overlay"
+command = ["target/release/touchline", "tui"]
+
+[[panes]]
+id = "quick"
+title = "Touchline"
+placement = "popup"
+width = "80%"
+height = "75%"
+command = ["target/release/touchline", "tui"]
+
+[[actions]]
+id = "open"
+title = "Open Touchline dashboard"
+contexts = ["workspace"]
+command = ["target/release/touchline", "open"]
+
+[[actions]]
+id = "quick"
+title = "Quick-glance Touchline popup"
+contexts = ["workspace"]
+command = ["target/release/touchline", "quick"]
+
+[[actions]]
+id = "status"
+title = "Print club standings & unread news count"
+contexts = ["workspace"]
+command = ["target/release/touchline", "status"]
