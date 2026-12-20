@@ -22,6 +22,15 @@ fn default_competitions() -> Vec<String> {
     vec!["eng.1".to_string(), "uefa.champions".to_string()]
 }
 
+fn default_highlight_keywords() -> Vec<String> {
+    vec![
+        "injury".to_string(),
+        "lineup".to_string(),
+        "transfer".to_string(),
+        "confirmed".to_string(),
+    ]
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FeedConfig {
     pub name: String,
@@ -40,6 +49,10 @@ pub struct Config {
     pub use_default_feeds: bool,
     #[serde(default = "default_competitions")]
     pub competitions: Vec<String>,
+    #[serde(default = "default_highlight_keywords")]
+    pub highlight_keywords: Vec<String>,
+    #[serde(default)]
+    pub mute_keywords: Vec<String>,
     #[serde(default)]
     pub feeds: Vec<FeedConfig>,
 }
@@ -51,6 +64,8 @@ impl Default for Config {
             refresh_interval_secs: default_refresh_interval_secs(),
             use_default_feeds: default_use_default_feeds(),
             competitions: default_competitions(),
+            highlight_keywords: default_highlight_keywords(),
+            mute_keywords: Vec::new(),
             feeds: Vec::new(),
         }
     }
@@ -154,6 +169,8 @@ mod tests {
                 "uefa.champions".to_string(),
                 "eng.fa".to_string(),
             ],
+            highlight_keywords: vec!["injury".to_string(), "transfer".to_string()],
+            mute_keywords: vec!["rumour".to_string()],
             feeds: vec![
                 FeedConfig {
                     name: "BBC Sport".to_string(),

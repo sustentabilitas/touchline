@@ -23,6 +23,7 @@ use touchline::config::{load_config, save_config, AppPaths, Config};
 use touchline::logo::{fetch_or_load_logo, LogoCells};
 use touchline::matchday::{fetch_matchday, format_countdown, MatchdayInfo};
 use touchline::news::{effective_feeds, fetch_feed, merge_and_sort_articles, NewsArticle};
+use touchline::reader::fetch_article_excerpt;
 use touchline::standings::{fetch_standings, Competition, CompetitionTable};
 use touchline::state::{load_state, save_state};
 use touchline::{ui, PLUGIN_ID};
@@ -58,6 +59,10 @@ enum BgEvent {
     News(Vec<NewsArticle>, Vec<String>),
     Matchday(Box<MatchdayInfo>),
     Logo(Option<LogoCells>),
+    Reader {
+        article_id: String,
+        paragraphs: Vec<String>,
+    },
 }
 
 struct BgMessage {
@@ -532,13 +537,51 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Vec<AppAction> {
             app.move_up();
             Vec::new()
         }
-        KeyCode::Enter | KeyCode::Char('o') => {
+        KeyCode::Char('u') => {
             if app.view == ViewMode::Dashboard {
-                vec![app.open_selected_article()]
+                app.toggle_unread_only();
+            }
+            Vec::new()
+        }
+        KeyCode::Char('s') => {
+            if app.view == ViewMode::Dashboard {
+                app.cycle_source_filter();
+            }
+            Vec::new()
+        }
+        KeyCode::Char('f') => {
+            app.view = ViewMode::FeedManager;
+            app.feed_selected = 0;
+            Vec::new()
+        }
+        KeyCode::Char(' ') => match app.view {
+            ViewMode::Dashboard => app.open_reader_for_selected(),
+            ViewMode::FeedManager if app.feed_selected == 0 => app.toggle_default_feeds(),
+            _ => Vec::new(),
+        },
+        KeyCode::Char('d') | KeyCode::Backspace => {
+            if app.view == ViewMode::FeedManager {
+                app.remove_selected_custom_feed()
             } else {
                 Vec::new()
             }
         }
+        KeyCode::Enter => match app.view {
+            ViewMode::Dashboard => vec![app.open_selected_article()],
+            ViewMode::FeedManager if app.feed_selected == 0 => app.toggle_default_feeds(),
+            _ => Vec::new(),
+        },
+        KeyCode::Char('o') => match app.view {
+            ViewMode::Dashboard => vec![app.open_selected_article()],
+            ViewMode::Reader => app
+                .reader_article
+                .as_ref()
+                .map(|a| a.url.clone())
+                .filter(|u| !u.is_empty())
+                .map(|u| vec![AppAction::OpenUrl(u)])
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        },
         KeyCode::Char('m') => {
             if app.view == ViewMode::Dashboard {
                 vec![app.toggle_selected_read()]
@@ -682,6 +725,37 @@ async fn run_event_loop(
                                         app.warnings.push(format!("state save failed: {err}"));
                                     }
                                 }
+                                AppAction::FetchReader {
+                                    article_id,
+                                    url,
+                                    fallback_summary,
+                                } => {
+                                    let client = client.clone();
+                                    let tx = bg_tx.clone();
+                                    let gen = generation;
+                                    tokio::spawn(async move {
+                                        let paragraphs = fetch_article_excerpt(
+                                            &client,
+                                            &url,
+                                            &fallback_summary,
+                                        )
+                                        .await
+                                        .unwrap_or_else(|_| {
+                                            if fallback_summary.trim().is_empty() {
+                                                vec!["Could not load article — press [o] to open in browser.".to_string()]
+                                            } else {
+                                                vec![fallback_summary]
+                                            }
+                                        });
+                                        let _ = tx.send(BgMessage {
+                                            generation: gen,
+                                            event: BgEvent::Reader {
+                                                article_id,
+                                                paragraphs,
+                                            },
+                                        });
+                                    });
+                                }
                                 AppAction::SaveConfig => {
                                     if let Err(err) = save_config(&paths.config_file(), &app.config) {
                                         app.warnings.push(format!("config save failed: {err}"));
@@ -781,6 +855,19 @@ async fn run_event_loop(
                     }
                     BgEvent::Logo(logo) => {
                         app.logo = logo;
+                    }
+                    BgEvent::Reader {
+                        article_id,
+                        paragraphs,
+                    } => {
+                        if app
+                            .reader_article
+                            .as_ref()
+                            .is_some_and(|a| a.id == article_id)
+                        {
+                            app.reader_paragraphs = paragraphs;
+                            app.reader_loading = false;
+                        }
                     }
                 }
             }

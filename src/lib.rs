@@ -3,6 +3,7 @@ pub mod config;
 pub mod logo;
 pub mod matchday;
 pub mod news;
+pub mod reader;
 pub mod standings;
 pub mod state;
 pub mod ui;

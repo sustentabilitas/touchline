@@ -26,9 +26,10 @@ import {
   competitionMeta,
   DEFAULT_COMPETITIONS,
 } from "./data.js";
-import { relativeAge } from "./rss.js";
+import { relativeAge, filterArticles, matchesKeywords } from "./rss.js";
 import { formatCountdown, formatKickoff } from "./matchday.js";
 import { computeBadge, diffAlerts } from "./alerts.js";
+import { fetchArticleExcerpt } from "./reader.js";
 
 function truncate(str, max = 64) {
   const s = String(str ?? "");
@@ -91,6 +92,11 @@ export default class Touchline extends View {
     this.inputValue = "";
     this.inputFocused = false;
     this.logoRelPath = null;
+    this.unreadOnly = false;
+    this.sourceFilter = null;
+    this.readerArticle = null;
+    this.readerParagraphs = [];
+    this.readerLoading = false;
     this.lastBadge = undefined;
     this.seenArticleIds = new Set((this.cache?.articles ?? []).map((a) => a.id));
     this.scroll = ScrollHandle.new();
@@ -189,6 +195,58 @@ export default class Touchline extends View {
     saveConfig(this.config);
     this.syncBadge();
     cx.notify();
+  }
+
+  openReader(article, cx) {
+    this.markRead(article.id, cx);
+    this.readerArticle = article;
+    this.readerParagraphs = article.summary?.trim() ? [article.summary.trim()] : [];
+    this.readerLoading = Boolean(article.url);
+    this.view = "reader";
+    cx.notify();
+    if (!article.url || checking()) return;
+    const id = article.id;
+    cx.spawn(async (c) => {
+      const paras = await fetchArticleExcerpt(article.url, article.summary);
+      if (this.readerArticle?.id === id) {
+        this.readerParagraphs = paras;
+        this.readerLoading = false;
+        c.notify();
+      }
+    });
+  }
+
+  cycleSourceFilter(cx) {
+    const sources = [
+      ...new Set(
+        (this.cache?.articles ?? [])
+          .filter((a) => !matchesKeywords(a, this.config.muteKeywords))
+          .map((a) => a.source)
+          .filter(Boolean)
+      ),
+    ].sort();
+    if (!sources.length) {
+      this.sourceFilter = null;
+    } else if (!this.sourceFilter) {
+      this.sourceFilter = sources[0];
+    } else {
+      const idx = sources.indexOf(this.sourceFilter);
+      this.sourceFilter = idx === -1 || idx + 1 >= sources.length ? null : sources[idx + 1];
+    }
+    cx.notify();
+  }
+
+  toggleDefaultFeeds(cx) {
+    this.config = { ...this.config, useDefaultFeeds: !this.config.useDefaultFeeds };
+    saveConfig(this.config);
+    this.refresh(cx);
+  }
+
+  removeCustomFeed(index, cx) {
+    const next = (this.config.customFeeds ?? []).filter((_, i) => i !== index);
+    this.config = { ...this.config, customFeeds: next };
+    saveConfig(this.config);
+    this.refresh(cx);
   }
 
   ensureLogoCached(teamId, logoUrl, cx) {
@@ -463,6 +521,12 @@ export default class Touchline extends View {
         )
       )
       .child(
+        this.renderButton("tl-feeds-mgr", "Feeds", t, (_e, cx) => {
+          this.view = "feeds";
+          cx.notify();
+        })
+      )
+      .child(
         this.renderButton("tl-add-feed", "+ Feed", t, (_e, cx) =>
           this.openInput("feed", cx)
         )
@@ -671,7 +735,13 @@ export default class Touchline extends View {
   }
 
   renderNewsPanel(t) {
-    const articles = this.cache?.articles ?? [];
+    const allArticles = this.cache?.articles ?? [];
+    const articles = filterArticles(allArticles, {
+      readIds: this.readIds,
+      unreadOnly: this.unreadOnly,
+      sourceFilter: this.sourceFilter,
+      muteKeywords: this.config.muteKeywords,
+    });
     let list = v_flex()
       .id("tl-news-scroll")
       .flex_1()
@@ -690,12 +760,15 @@ export default class Touchline extends View {
           .child(
             this.refreshing
               ? "Fetching team news..."
-              : `No news articles matched "${this.config.team}".`
+              : this.unreadOnly || this.sourceFilter
+                ? "No articles match active filters."
+                : `No news articles matched "${this.config.team}".`
           )
       );
     } else {
       articles.forEach((article, i) => {
         const unread = !this.readIds.has(article.id);
+        const highlighted = matchesKeywords(article, this.config.highlightKeywords);
         const age = relativeAge(article.publishedUnix);
         const hasSummary = Boolean(article.summary && article.summary.trim());
         list = list.child(
@@ -730,14 +803,34 @@ export default class Touchline extends View {
                     })
                     .child(unread ? "●" : "○")
                 )
+                .when(highlighted, (el) =>
+                  el.child(div().text_size(11).text_color(t.working).child("★"))
+                )
                 .child(
                   div()
                     .flex_1()
                     .min_w(0)
                     .text_size(12)
-                    .text_color(unread ? t.foreground : t.dim)
+                    .text_color(highlighted && unread ? t.working : unread ? t.foreground : t.dim)
                     .when(unread, (el) => el.font_medium())
-                    .child(truncate(article.title, 76))
+                    .child(truncate(article.title, 70))
+                )
+                .child(
+                  div()
+                    .id(`tl-preview-${i}`)
+                    .px(6)
+                    .py(2)
+                    .rounded(4)
+                    .bg(t.raised)
+                    .text_size(10.5)
+                    .text_color(t.muted)
+                    .cursor_pointer()
+                    .hover((s) => s.text_color(t.foreground))
+                    .on_click((_e, cx) => {
+                      cx.stop_propagation();
+                      this.openReader(article, cx);
+                    })
+                    .child("Preview")
                 )
                 .child(
                   div()
@@ -775,6 +868,7 @@ export default class Touchline extends View {
       .child(
         h_flex()
           .w_full()
+          .gap(8)
           .items_center()
           .child(
             div()
@@ -785,13 +879,184 @@ export default class Touchline extends View {
               .child(`TEAM NEWS · ${this.config.team}`)
           )
           .child(
+            this.renderButton(
+              "tl-filter-unread",
+              this.unreadOnly ? "Unread ✓" : "Unread",
+              t,
+              (_e, cx) => {
+                this.unreadOnly = !this.unreadOnly;
+                cx.notify();
+              },
+              this.unreadOnly
+            )
+          )
+          .child(
+            this.renderButton(
+              "tl-filter-source",
+              this.sourceFilter ? `Source: ${this.sourceFilter}` : "Source: All",
+              t,
+              (_e, cx) => this.cycleSourceFilter(cx),
+              Boolean(this.sourceFilter)
+            )
+          )
+          .child(
             div()
               .text_size(11)
               .text_color(t.dim)
-              .child(`${articles.length} articles`)
+              .child(`${articles.length}/${allArticles.length}`)
           )
       )
       .child(list);
+  }
+
+  renderReaderView(t) {
+    const a = this.readerArticle;
+    return v_flex()
+      .flex_1()
+      .min_h(0)
+      .w_full()
+      .p(12)
+      .gap(8)
+      .child(
+        h_flex()
+          .w_full()
+          .gap(8)
+          .items_center()
+          .child(
+            this.renderButton("tl-back-reader", "← Back to Dashboard", t, (_e, cx) => {
+              this.view = "dashboard";
+              cx.notify();
+            })
+          )
+          .child(div().flex_1().min_w(0).text_size(12).text_color(t.accent).child(a ? `[${a.source}]` : ""))
+          .when(Boolean(a?.url), (el) =>
+            el.child(
+              this.renderButton("tl-reader-open", "Open in Browser", t, () => openUrl(a.url), true)
+            )
+          )
+      )
+      .child(
+        v_flex()
+          .id("tl-reader-scroll")
+          .flex_1()
+          .min_h(0)
+          .w_full()
+          .p(14)
+          .gap(10)
+          .rounded(8)
+          .border_1()
+          .border_color(t.border)
+          .bg(t.surface)
+          .overflow_y_scrollbar()
+          .child(
+            div()
+              .text_size(14.5)
+              .font_semibold()
+              .text_color(t.foreground)
+              .child(a?.title ?? "Article")
+          )
+          .when(this.readerLoading, (el) =>
+            el.child(div().text_size(12).text_color(t.accent).child("Fetching readable excerpt..."))
+          )
+          .children(
+            this.readerParagraphs.map((para, idx) =>
+              div().id(`tl-para-${idx}`).text_size(12.5).text_color(t.muted).child(para)
+            )
+          )
+      );
+  }
+
+  renderFeedManagerView(t) {
+    const custom = this.config.customFeeds ?? [];
+    return v_flex()
+      .flex_1()
+      .min_h(0)
+      .w_full()
+      .p(12)
+      .gap(10)
+      .child(
+        h_flex()
+          .w_full()
+          .gap(8)
+          .items_center()
+          .child(
+            this.renderButton("tl-back-feeds", "← Back to Dashboard", t, (_e, cx) => {
+              this.view = "dashboard";
+              cx.notify();
+            })
+          )
+          .child(div().flex_1().text_size(13).font_semibold().text_color(t.foreground).child("Feed Manager"))
+          .child(
+            this.renderButton("tl-mgr-add-feed", "+ Add Custom Feed", t, (_e, cx) => {
+              this.view = "dashboard";
+              this.openInput("feed", cx);
+            }, true)
+          )
+      )
+      .child(
+        v_flex()
+          .flex_1()
+          .min_h(0)
+          .w_full()
+          .p(12)
+          .gap(8)
+          .rounded(8)
+          .border_1()
+          .border_color(t.border)
+          .bg(t.surface)
+          .child(
+            h_flex()
+              .w_full()
+              .justify_between()
+              .items_center()
+              .pb(8)
+              .border_b_1()
+              .border_color(t.border)
+              .child(
+                v_flex()
+                  .gap(2)
+                  .child(div().text_size(12.5).font_semibold().text_color(t.foreground).child("Default Curated Feeds"))
+                  .child(div().text_size(11).text_color(t.dim).child("BBC Sport, The Guardian, Sky Sports & Google News"))
+              )
+              .child(
+                this.renderButton(
+                  "tl-toggle-default-feeds",
+                  this.config.useDefaultFeeds ? "Enabled ✓" : "Disabled",
+                  t,
+                  (_e, cx) => this.toggleDefaultFeeds(cx),
+                  this.config.useDefaultFeeds
+                )
+              )
+          )
+          .child(div().text_size(11.5).font_semibold().text_color(t.dim).child(`Custom Feeds (${custom.length})`))
+          .children(
+            custom.length === 0
+              ? [div().text_size(12).text_color(t.dim).child("No custom feeds added yet.")]
+              : custom.map((f, idx) =>
+                  h_flex()
+                    .id(`tl-custom-feed-${idx}`)
+                    .w_full()
+                    .justify_between()
+                    .items_center()
+                    .p(8)
+                    .rounded(6)
+                    .bg(t.raised)
+                    .child(
+                      v_flex()
+                        .flex_1()
+                        .min_w(0)
+                        .gap(2)
+                        .child(div().text_size(12).font_semibold().text_color(t.foreground).child(f.name))
+                        .child(div().text_size(11).text_color(t.dim).child(f.url))
+                    )
+                    .child(
+                      this.renderButton(`tl-rm-feed-${idx}`, "Remove", t, (_e, cx) =>
+                        this.removeCustomFeed(idx, cx)
+                      )
+                    )
+                )
+          )
+      );
   }
 
   renderMatchdayBanner(t) {
@@ -1213,6 +1478,10 @@ export default class Touchline extends View {
       );
     } else if (this.view === "lineups") {
       root = root.child(this.renderLineupsView(t));
+    } else if (this.view === "reader") {
+      root = root.child(this.renderReaderView(t));
+    } else if (this.view === "feeds") {
+      root = root.child(this.renderFeedManagerView(t));
     } else {
       root = root.child(this.renderDashboard(t));
     }
