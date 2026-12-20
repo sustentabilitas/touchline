@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { parseFeedXml, mergeAndSortArticles, relativeAge, filterArticles, matchesKeywords } from "./rss.js";
 import { parseEspnStandings, findTeamIndex, contextRows } from "./data.js";
-import { parseLiveMatch, parseCompletedSchedule, parseLineups, parseRivalMatches } from "./matchday.js";
+import { parseLiveMatch, parseCompletedSchedule, parseLineups, parseRivalMatches, groupUpcomingByComp, fixtureVenueAndOpponent } from "./matchday.js";
 import { computeBadge, diffAlerts } from "./alerts.js";
 import { extractReadableParagraphs } from "./reader.js";
 import { parseRosterLeaders, parseHeadToHead } from "./stats.js";
@@ -292,4 +292,89 @@ test("parses club top scorers, assisters, and head-to-head history", () => {
   const h2h = parseHeadToHead(summary);
   assert.equal(h2h.summary, "Series tied 2-2-1");
   assert.equal(h2h.matches[0].homeScore, 2);
+});
+
+test("groupUpcomingByComp filters stale fixtures, sorts ascending, caps at limit, and omits empty comps", () => {
+  const now = 1_700_000_000;
+  const fx = (id, kickoffUnix, comp = "PL") => ({
+    eventId: id,
+    competition: comp,
+    kickoffUnix,
+    homeTeam: "Arsenal",
+    awayTeam: `Opp ${id}`,
+  });
+
+  const batches = [
+    [
+      "eng.1",
+      [
+        fx("stale", now - 7201),
+        fx("edge", now - 7200),
+        fx("late", now + 40000),
+        fx("mid", now + 20000),
+        fx("soon", now + 10000),
+      ],
+    ],
+    ["uefa.champions", [fx("ucl2", now + 30000, "UCL"), fx("ucl1", now + 5000, "UCL")]],
+    ["eng.fa", []],
+    ["eng.league_cup", [fx("old-cup", now - 10000, "EFL")]],
+  ];
+
+  const grouped = groupUpcomingByComp(batches, now, 3);
+  assert.deepEqual(Object.keys(grouped), ["eng.1", "uefa.champions"]);
+  assert.deepEqual(
+    grouped["eng.1"].map((f) => f.eventId),
+    ["edge", "soon", "mid"]
+  );
+  assert.deepEqual(
+    grouped["uefa.champions"].map((f) => f.eventId),
+    ["ucl1", "ucl2"]
+  );
+});
+
+test("fixtureVenueAndOpponent resolves home, away, and ambiguous/unmatched fixtures", () => {
+  assert.deepEqual(
+    fixtureVenueAndOpponent(
+      { homeTeam: "Arsenal", awayTeam: "Chelsea" },
+      "Arsenal",
+      ["Gunners"]
+    ),
+    { venue: "H", opponent: "Chelsea" }
+  );
+
+  assert.deepEqual(
+    fixtureVenueAndOpponent(
+      { homeTeam: "Liverpool", awayTeam: "Arsenal FC" },
+      "arsenal",
+      []
+    ),
+    { venue: "A", opponent: "Liverpool" }
+  );
+
+  assert.deepEqual(
+    fixtureVenueAndOpponent(
+      { homeTeam: "Man Utd", awayTeam: "Gunners" },
+      "Arsenal",
+      ["", "gunners"]
+    ),
+    { venue: "A", opponent: "Man Utd" }
+  );
+
+  assert.deepEqual(
+    fixtureVenueAndOpponent(
+      { homeTeam: "Chelsea", awayTeam: "Liverpool" },
+      "Arsenal",
+      ["Gunners"]
+    ),
+    { venue: null, opponent: "Chelsea vs Liverpool" }
+  );
+
+  assert.deepEqual(
+    fixtureVenueAndOpponent(
+      { homeTeam: "Arsenal", awayTeam: "Arsenal U21" },
+      "Arsenal",
+      []
+    ),
+    { venue: null, opponent: "Arsenal vs Arsenal U21" }
+  );
 });

@@ -213,6 +213,40 @@ export function parseRivalMatches(comp, json, rivals = []) {
   return out;
 }
 
+export function groupUpcomingByComp(
+  batchesBySlug,
+  nowUnix = Math.floor(Date.now() / 1000),
+  perCompLimit = 3
+) {
+  const out = {};
+  for (const [slug, fixtures] of batchesBySlug ?? []) {
+    const upcoming = (fixtures ?? [])
+      .filter((f) => f.kickoffUnix >= nowUnix - 7200)
+      .sort((a, b) => a.kickoffUnix - b.kickoffUnix)
+      .slice(0, perCompLimit);
+    if (upcoming.length > 0) out[slug] = upcoming;
+  }
+  return out;
+}
+
+export function fixtureVenueAndOpponent(fixture, teamName, teamTerms = []) {
+  const home = String(fixture?.homeTeam ?? "");
+  const away = String(fixture?.awayTeam ?? "");
+  const terms = [teamName, ...(teamTerms ?? [])]
+    .map((t) => String(t ?? "").trim().toLowerCase())
+    .filter(Boolean);
+  const matches = (label) => {
+    const l = label.trim().toLowerCase();
+    if (!l) return false;
+    return terms.some((t) => l === t || l.includes(t) || t.includes(l));
+  };
+  const homeMatch = matches(home);
+  const awayMatch = matches(away);
+  if (homeMatch && !awayMatch) return { venue: "H", opponent: away };
+  if (awayMatch && !homeMatch) return { venue: "A", opponent: home };
+  return { venue: null, opponent: `${home} vs ${away}` };
+}
+
 export async function fetchMatchday(
   teamId,
   teamName,
@@ -246,9 +280,9 @@ export async function fetchMatchday(
     ),
     Promise.all(
       comps.map(async (slug) => {
-        if (!teamId) return [];
+        if (!teamId) return [slug, []];
         const j = await safeJson(scheduleUrl(slug, teamId, true));
-        return j ? parseUpcomingSchedule(compTag(slug), j) : [];
+        return [slug, j ? parseUpcomingSchedule(compTag(slug), j) : []];
       })
     ),
   ]);
@@ -274,10 +308,10 @@ export async function fetchMatchday(
     .sort((a, b) => b.dateUnix - a.dateUnix)
     .slice(0, 5);
   const now = Math.floor(Date.now() / 1000);
+  const upcomingByComp = groupUpcomingByComp(upcomingBatches, now, 3);
   const nextFixture =
-    upcomingBatches
+    Object.values(upcomingByComp)
       .flat()
-      .filter((f) => f.kickoffUnix >= now - 7200)
       .sort((a, b) => a.kickoffUnix - b.kickoffUnix)[0] ?? null;
 
   const tagToSlug = (tag) =>
@@ -298,5 +332,5 @@ export async function fetchMatchday(
     }
   }
 
-  return { live, nextFixture, recentForm, lineups, rivalMatches };
+  return { live, nextFixture, upcomingByComp, recentForm, lineups, rivalMatches };
 }
