@@ -5,6 +5,7 @@ import { parseEspnStandings, findTeamIndex, contextRows } from "./data.js";
 import { parseLiveMatch, parseCompletedSchedule, parseLineups, parseRivalMatches } from "./matchday.js";
 import { computeBadge, diffAlerts } from "./alerts.js";
 import { extractReadableParagraphs } from "./reader.js";
+import { parseRosterLeaders, parseHeadToHead } from "./stats.js";
 
 test("parses RSS 2.0 and Atom feeds with CDATA, HTML stripping, team filtering, and deduplication", () => {
   const rss = `<rss><channel>
@@ -250,4 +251,45 @@ test("extracts rival matches from competition scoreboard", () => {
   assert.equal(rivals[0].isLive, true);
   assert.equal(rivals[0].homeScore, 2);
   assert.equal(rivals[0].status, "64'");
+});
+
+test("parses club top scorers, assisters, and head-to-head history", () => {
+  const roster = {
+    athletes: [
+      {
+        displayName: "Bukayo Saka",
+        jersey: "7",
+        position: { abbreviation: "F" },
+        statistics: { splits: { categories: [{ stats: [{ name: "appearances", value: 15 }, { name: "totalGoals", value: 9 }, { name: "goalAssists", value: 6 }] }] } },
+      },
+      {
+        displayName: "Martin Odegaard",
+        jersey: "8",
+        position: { abbreviation: "M" },
+        statistics: { splits: { categories: [{ stats: [{ name: "appearances", value: 14 }, { name: "totalGoals", value: 4 }, { name: "goalAssists", value: 8 }] }] } },
+      },
+    ],
+  };
+  const { topScorers, topAssisters } = parseRosterLeaders(roster);
+  assert.equal(topScorers[0].name, "Bukayo Saka");
+  assert.equal(topAssisters[0].name, "Martin Odegaard");
+
+  const summary = {
+    seasonseries: [{
+      type: "head-to-head",
+      title: "Arsenal vs. Manchester United",
+      summary: "Series tied 2-2-1",
+      events: [{
+        date: "2026-01-25T16:30:00Z",
+        status: "post",
+        competitors: [
+          { homeAway: "home", score: "2", team: { shortDisplayName: "Arsenal" } },
+          { homeAway: "away", score: "1", team: { shortDisplayName: "Man Utd" } },
+        ],
+      }],
+    }],
+  };
+  const h2h = parseHeadToHead(summary);
+  assert.equal(h2h.summary, "Series tied 2-2-1");
+  assert.equal(h2h.matches[0].homeScore, 2);
 });

@@ -9,12 +9,14 @@ use tap::Pipe;
 use crate::matchday::MatchdayInfo;
 use crate::news::NewsArticle;
 use crate::standings::CompetitionTable;
+use crate::stats::ClubStats;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppStateCache {
     pub tables: BTreeMap<String, CompetitionTable>,
     pub matchday: Option<MatchdayInfo>,
+    pub stats: Option<ClubStats>,
     pub articles: Vec<NewsArticle>,
     pub last_updated_unix: Option<i64>,
     pub read_article_ids: HashSet<String>,
@@ -77,6 +79,7 @@ mod tests {
         let original = AppStateCache {
             tables: BTreeMap::new(),
             matchday: None,
+            stats: None,
             articles: Vec::new(),
             last_updated_unix: Some(1_735_000_000),
             read_article_ids: read_ids.clone(),

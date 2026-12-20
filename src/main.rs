@@ -26,6 +26,7 @@ use touchline::news::{effective_feeds, fetch_feed, merge_and_sort_articles, News
 use touchline::reader::fetch_article_excerpt;
 use touchline::standings::{fetch_standings, Competition, CompetitionTable};
 use touchline::state::{load_state, save_state};
+use touchline::stats::{fetch_club_stats, ClubStats};
 use touchline::{ui, PLUGIN_ID};
 
 #[derive(Debug, Parser)]
@@ -38,11 +39,17 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Commands {
     /// Launch the interactive Touchline TUI
-    Tui,
+    Tui {
+        /// Open the Choose Club picker immediately on launch
+        #[arg(long)]
+        pick_team: bool,
+    },
     /// Open the Touchline dashboard pane inside Herdr
     Open,
     /// Open the quick-glance Touchline popup inside Herdr
     Quick,
+    /// Open Touchline directly on the Choose Club picker inside Herdr
+    ChooseTeam,
     /// Print club standings, live score/next fixture & unread news count
     Status {
         /// Compact one-liner for status bars and workspace chrome
@@ -58,6 +65,7 @@ enum BgEvent {
     Standings(Competition, std::result::Result<CompetitionTable, String>),
     News(Vec<NewsArticle>, Vec<String>),
     Matchday(Box<MatchdayInfo>),
+    Stats(Box<ClubStats>),
     Logo(Option<LogoCells>),
     Reader {
         article_id: String,
@@ -73,10 +81,11 @@ struct BgMessage {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    match cli.command.unwrap_or(Commands::Tui) {
-        Commands::Tui => run_tui().await,
+    match cli.command.unwrap_or(Commands::Tui { pick_team: false }) {
+        Commands::Tui { pick_team } => run_tui(pick_team).await,
         Commands::Open => open_herdr_pane("dashboard"),
         Commands::Quick => open_herdr_pane("quick"),
+        Commands::ChooseTeam => open_herdr_pane("choose-team"),
         Commands::Status { compact, live } => run_status(compact, live).await,
     }
 }
@@ -324,6 +333,24 @@ async fn run_status(compact: bool, live_only: bool) -> Result<()> {
     Ok(())
 }
 
+fn spawn_stats(
+    client: reqwest::Client,
+    primary_comp: Competition,
+    team_id: String,
+    next_event: Option<(Competition, String)>,
+    tx: mpsc::UnboundedSender<BgMessage>,
+    generation: u64,
+) {
+    tokio::spawn(async move {
+        let next_ref = next_event.as_ref().map(|(c, id)| (c, id.as_str()));
+        let stats = fetch_club_stats(&client, &primary_comp, &team_id, next_ref).await;
+        let _ = tx.send(BgMessage {
+            generation,
+            event: BgEvent::Stats(Box::new(stats)),
+        });
+    });
+}
+
 fn spawn_logo(
     client: reqwest::Client,
     state_dir: std::path::PathBuf,
@@ -477,10 +504,9 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Vec<AppAction> {
 
     if app.team_picker_open {
         return match key.code {
-            KeyCode::Esc => {
-                app.team_picker_open = false;
-                app.team_query.clear();
-                app.team_picker_selected = 0;
+            KeyCode::Esc => app.cancel_team_picker(),
+            KeyCode::Tab => {
+                app.toggle_dont_show_picker_again();
                 Vec::new()
             }
             KeyCode::Enter => app.confirm_team_picker(),
@@ -520,13 +546,17 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Vec<AppAction> {
             app.view = ViewMode::Lineups;
             Vec::new()
         }
+        KeyCode::Char('x') => {
+            app.view = ViewMode::Stats;
+            Vec::new()
+        }
         KeyCode::Char(c @ '1'..='9') => {
             let idx = (c as usize) - ('1' as usize);
             let table_comps = app.table_competitions();
             if let Some(comp) = table_comps.get(idx) {
                 app.open_full_table(comp.clone());
             } else if c == '3' {
-                app.view = ViewMode::Lineups;
+                app.view = ViewMode::Stats;
             }
             Vec::new()
         }
@@ -602,13 +632,14 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Vec<AppAction> {
     }
 }
 
-async fn run_tui() -> Result<()> {
+async fn run_tui(pick_team: bool) -> Result<()> {
     let paths = AppPaths::resolve();
     let (config, config_existed) = load_config(&paths.config_file())?;
     let cache = load_state(&paths.state_file());
     let client = build_http_client()?;
 
-    let mut app = App::new(config, cache, !config_existed);
+    let open_picker = pick_team || !config_existed || config.prompt_team_on_start;
+    let mut app = App::new(config, cache, open_picker);
 
     enable_raw_mode().context("failed to enable terminal raw mode")?;
     let mut stdout = io::stdout();
@@ -849,8 +880,34 @@ async fn run_event_loop(
                         app.warnings.extend(warnings);
                     }
                     BgEvent::Matchday(info) => {
+                        let next_ev = info
+                            .next_fixture
+                            .as_ref()
+                            .map(|f| (f.competition.clone(), f.event_id.clone()));
                         app.matchday = Some(*info);
+                        let resolved_id = app.resolved_team_id();
+                        if !resolved_id.is_empty() {
+                            let primary_comp = app
+                                .table_competitions()
+                                .into_iter()
+                                .next()
+                                .unwrap_or_else(Competition::premier_league);
+                            spawn_stats(
+                                client.clone(),
+                                primary_comp,
+                                resolved_id,
+                                next_ev,
+                                bg_tx.clone(),
+                                generation,
+                            );
+                        }
                         app.last_updated_unix = Some(Utc::now().timestamp());
+                        if let Err(err) = save_state(&paths.state_file(), &app.to_state_cache()) {
+                            app.warnings.push(format!("state save failed: {err}"));
+                        }
+                    }
+                    BgEvent::Stats(stats) => {
+                        app.stats = Some(*stats);
                         if let Err(err) = save_state(&paths.state_file(), &app.to_state_cache()) {
                             app.warnings.push(format!("state save failed: {err}"));
                         }

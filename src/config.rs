@@ -50,6 +50,8 @@ pub struct Config {
     #[serde(default = "default_competitions")]
     pub competitions: Vec<String>,
     #[serde(default)]
+    pub prompt_team_on_start: bool,
+    #[serde(default)]
     pub rivals: Vec<String>,
     #[serde(default = "default_highlight_keywords")]
     pub highlight_keywords: Vec<String>,
@@ -66,6 +68,7 @@ impl Default for Config {
             refresh_interval_secs: default_refresh_interval_secs(),
             use_default_feeds: default_use_default_feeds(),
             competitions: default_competitions(),
+            prompt_team_on_start: false,
             rivals: Vec::new(),
             highlight_keywords: default_highlight_keywords(),
             mute_keywords: Vec::new(),
@@ -172,6 +175,7 @@ mod tests {
                 "uefa.champions".to_string(),
                 "eng.fa".to_string(),
             ],
+            prompt_team_on_start: false,
             rivals: vec!["Arsenal".to_string(), "Manchester City".to_string()],
             highlight_keywords: vec!["injury".to_string(), "transfer".to_string()],
             mute_keywords: vec!["rumour".to_string()],
