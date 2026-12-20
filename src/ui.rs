@@ -8,7 +8,9 @@ use ratatui::widgets::{
 use ratatui::Frame;
 
 use crate::app::{App, ViewMode};
-use crate::matchday::{format_countdown, format_local_kickoff, FormResult};
+use crate::matchday::{
+    fixture_opponent_venue, format_countdown, format_local_kickoff, FormResult, UpcomingFixture,
+};
 use crate::news::relative_age;
 use crate::standings::{Competition, CompetitionTable};
 
@@ -49,10 +51,10 @@ pub fn draw(frame: &mut Frame, app: &App) {
 
     match &app.view {
         ViewMode::Dashboard => draw_dashboard(frame, app, chunks[1], now_unix),
-        ViewMode::FullTable(comp) => draw_full_table(frame, app, comp, chunks[1]),
+        ViewMode::FullTable(comp) => draw_full_table(frame, app, comp, chunks[1], now_unix),
         ViewMode::Lineups => draw_lineups(frame, app, chunks[1]),
         ViewMode::Stats => draw_stats(frame, app, chunks[1]),
-        ViewMode::Fixtures => {}
+        ViewMode::Fixtures => draw_fixtures(frame, app, chunks[1], now_unix),
         ViewMode::Reader => draw_reader(frame, app, chunks[1], now_unix),
         ViewMode::FeedManager => draw_feed_manager(frame, app, chunks[1]),
     }
@@ -654,7 +656,132 @@ fn rank_zone_color(comp: &Competition, rank: u32) -> Color {
     }
 }
 
-fn draw_full_table(frame: &mut Frame, app: &App, comp: &Competition, area: Rect) {
+fn format_fixture_line(
+    fixture: &UpcomingFixture,
+    team_terms: &[String],
+    now_unix: i64,
+) -> Line<'static> {
+    let (venue, opponent) = fixture_opponent_venue(fixture, team_terms);
+    let when = format_local_kickoff(fixture.kickoff_unix);
+    let countdown = format_countdown(fixture.kickoff_unix, now_unix);
+
+    let mut spans = vec![Span::raw("  ")];
+    if let Some(tag) = venue {
+        let color = if tag == "H" { Color::Green } else { Color::Cyan };
+        spans.push(Span::styled(
+            format!("({tag}) "),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ));
+    }
+    spans.push(Span::styled(
+        opponent,
+        Style::default()
+            .fg(Color::White)
+            .add_modifier(Modifier::BOLD),
+    ));
+    spans.push(Span::styled(
+        format!("  ·  {when} "),
+        Style::default().fg(Color::Gray),
+    ));
+    spans.push(Span::styled(
+        format!("({countdown})"),
+        Style::default().fg(Color::Yellow),
+    ));
+    Line::from(spans)
+}
+
+fn draw_fixtures(frame: &mut Frame, app: &App, area: Rect, now_unix: i64) {
+    let block = Block::default()
+        .title(format!(
+            " Upcoming Fixtures · {} — [j/k] Scroll · [Esc] Back ",
+            app.config.team
+        ))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Cyan));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let team_terms = app.team_terms();
+    let mut lines: Vec<Line<'static>> = Vec::new();
+
+    for comp in app.configured_competitions() {
+        lines.push(Line::from(Span::styled(
+            format!("{} [{}]", comp.title(), comp.short_tag()),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        )));
+
+        let fixtures = app
+            .matchday
+            .as_ref()
+            .and_then(|m| m.upcoming_by_comp.get(comp.slug()))
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+
+        if fixtures.is_empty() {
+            lines.push(Line::from(Span::styled(
+                "  No upcoming fixtures scheduled",
+                Style::default().fg(Color::DarkGray),
+            )));
+        } else {
+            for fixture in fixtures.iter().take(3) {
+                lines.push(format_fixture_line(fixture, &team_terms, now_unix));
+            }
+        }
+        lines.push(Line::from(""));
+    }
+
+    frame.render_widget(
+        Paragraph::new(lines).scroll((app.fixtures_scroll, 0)),
+        inner,
+    );
+}
+
+fn draw_comp_fixtures_panel(
+    frame: &mut Frame,
+    app: &App,
+    comp: &Competition,
+    area: Rect,
+    now_unix: i64,
+) {
+    let block = Block::default()
+        .title(format!(" Next 3 Fixtures · {} ", comp.short_tag()))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::DarkGray));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let team_terms = app.team_terms();
+    let fixtures = app
+        .matchday
+        .as_ref()
+        .and_then(|m| m.upcoming_by_comp.get(comp.slug()))
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+
+    let lines: Vec<Line<'static>> = if fixtures.is_empty() {
+        vec![Line::from(Span::styled(
+            "  No upcoming fixtures scheduled",
+            Style::default().fg(Color::DarkGray),
+        ))]
+    } else {
+        fixtures
+            .iter()
+            .take(3)
+            .map(|f| format_fixture_line(f, &team_terms, now_unix))
+            .collect()
+    };
+
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn draw_full_table(frame: &mut Frame, app: &App, comp: &Competition, area: Rect, now_unix: i64) {
+    let sections = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(8), Constraint::Length(6)])
+        .split(area);
+
     let title = format!(" {} — [Esc] Back to Dashboard ", comp.title());
     let block = Block::default()
         .title(title)
@@ -662,8 +789,8 @@ fn draw_full_table(frame: &mut Frame, app: &App, comp: &Competition, area: Rect)
         .border_style(Style::default().fg(Color::DarkGray));
 
     let Some(table_data) = app.active_table() else {
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
+        let inner = block.inner(sections[0]);
+        frame.render_widget(block, sections[0]);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 "Loading standings...",
@@ -671,6 +798,7 @@ fn draw_full_table(frame: &mut Frame, app: &App, comp: &Competition, area: Rect)
             ))),
             inner,
         );
+        draw_comp_fixtures_panel(frame, app, comp, sections[1], now_unix);
         return;
     };
 
@@ -762,7 +890,8 @@ fn draw_full_table(frame: &mut Frame, app: &App, comp: &Competition, area: Rect)
         table_state.select(Some(app.table_selected.min(table_data.rows.len() - 1)));
     }
 
-    frame.render_stateful_widget(table, area, &mut table_state);
+    frame.render_stateful_widget(table, sections[0], &mut table_state);
+    draw_comp_fixtures_panel(frame, app, comp, sections[1], now_unix);
 }
 
 fn draw_stats(frame: &mut Frame, app: &App, area: Rect) {
@@ -989,20 +1118,31 @@ fn draw_feed_manager(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
-    let mut spans = vec![Span::styled(
-        "[1-2] Tables [3] Stats [l] Line-ups [Space] Read [u] Unread [s] Source [f] Feeds [t] Team [q]",
-        Style::default().fg(Color::DarkGray),
-    )];
+    let hint = if matches!(app.view, ViewMode::Fixtures) {
+        "[Esc/0] Dashboard  [j/k] Scroll  [r] Refresh  [q] Quit"
+    } else {
+        "[1-2] Tables [3] Stats [v] Fixtures [l] Line-ups [Space] Read [u] Unread [s] Source [f] Feeds [t] Team [q]"
+    };
 
-    if !app.warnings.is_empty() {
+    let spans = if app.warnings.is_empty() {
+        vec![Span::styled(hint, Style::default().fg(Color::DarkGray))]
+    } else {
         let warning_text = format!("  ⚠ {}", app.warnings.join(" · "));
-        spans.push(Span::styled(
-            warning_text,
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        ));
-    }
+        let warn_len = warning_text.chars().count();
+        let hint_budget = (area.width as usize).saturating_sub(warn_len);
+        vec![
+            Span::styled(
+                truncate(hint, hint_budget),
+                Style::default().fg(Color::DarkGray),
+            ),
+            Span::styled(
+                warning_text,
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]
+    };
 
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
@@ -1253,5 +1393,78 @@ mod tests {
         let picker_text = buffer_text(&terminal);
         assert!(picker_text.contains("Choose Club"));
         assert!(picker_text.contains("> Ars"));
+    }
+
+    #[test]
+    fn draws_fixtures_view_and_full_table_next_three_fixtures() {
+        let now = Utc::now().timestamp();
+        let pl = CompetitionTable {
+            competition: Competition::premier_league(),
+            rows: vec![
+                sample_row(1, "Arsenal", "Arsenal", "ARS"),
+                sample_row(2, "Liverpool", "Liverpool", "LIV"),
+                sample_row(3, "Chelsea", "Chelsea", "CHE"),
+            ],
+        };
+        let mut tables = std::collections::BTreeMap::new();
+        tables.insert("eng.1".to_string(), pl);
+
+        let mut upcoming_by_comp = std::collections::BTreeMap::new();
+        upcoming_by_comp.insert(
+            "eng.1".to_string(),
+            vec![
+                crate::matchday::UpcomingFixture {
+                    event_id: "f1".to_string(),
+                    competition: Competition::premier_league(),
+                    kickoff_unix: now + 86_400 * 2,
+                    home_team: "Arsenal".to_string(),
+                    away_team: "Chelsea".to_string(),
+                },
+                crate::matchday::UpcomingFixture {
+                    event_id: "f2".to_string(),
+                    competition: Competition::premier_league(),
+                    kickoff_unix: now + 86_400 * 7,
+                    home_team: "Liverpool".to_string(),
+                    away_team: "Arsenal".to_string(),
+                },
+            ],
+        );
+
+        let cache = AppStateCache {
+            tables,
+            matchday: Some(crate::matchday::MatchdayInfo {
+                upcoming_by_comp,
+                ..Default::default()
+            }),
+            stats: None,
+            articles: Vec::new(),
+            last_updated_unix: Some(now - 60),
+            read_article_ids: Default::default(),
+        };
+
+        let mut app = App::new(Config::default(), cache, false);
+
+        let backend = TestBackend::new(120, 30);
+        let mut terminal = Terminal::new(backend).expect("create test terminal");
+
+        // Fixtures view
+        app.open_fixtures();
+        terminal.draw(|f| draw(f, &app)).expect("draw fixtures view");
+        let fixtures_text = buffer_text(&terminal);
+        assert!(fixtures_text.contains("Upcoming Fixtures"));
+        assert!(fixtures_text.contains("Premier League [PL]"));
+        assert!(fixtures_text.contains("(H)"));
+        assert!(fixtures_text.contains("Chelsea"));
+        assert!(fixtures_text.contains("(A)"));
+        assert!(fixtures_text.contains("Liverpool"));
+        assert!(fixtures_text.contains("No upcoming fixtures scheduled"));
+
+        // FullTable view with Next 3 Fixtures panel
+        app.open_full_table(Competition::premier_league());
+        terminal.draw(|f| draw(f, &app)).expect("draw full table");
+        let table_text = buffer_text(&terminal);
+        assert!(table_text.contains("Next 3 Fixtures · PL"));
+        assert!(table_text.contains("Chelsea"));
+        assert!(table_text.contains("Liverpool"));
     }
 }
