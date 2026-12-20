@@ -129,6 +129,7 @@ export default class Touchline extends View {
       this.cache = {
         tables: res.tables,
         matchday: res.matchday,
+        stats: res.stats,
         articles: res.articles,
         lastUpdated: res.lastUpdated,
       };
@@ -554,6 +555,12 @@ export default class Touchline extends View {
         )
       )
       .child(
+        this.renderButton("tl-stats-btn", "Stats", t, (_e, cx) => {
+          this.view = "stats";
+          cx.notify();
+        })
+      )
+      .child(
         this.renderButton("tl-feeds-mgr", "Feeds", t, (_e, cx) => {
           this.view = "feeds";
           cx.notify();
@@ -944,6 +951,127 @@ export default class Touchline extends View {
           )
       )
       .child(list);
+  }
+
+  renderStatsView(t) {
+    const stats = this.cache?.stats;
+    const renderLeaderCard = (id, title, list, isGoals) =>
+      v_flex()
+        .id(id)
+        .flex_1()
+        .min_w(0)
+        .p(10)
+        .gap(6)
+        .rounded(8)
+        .border_1()
+        .border_color(t.border)
+        .bg(t.surface)
+        .child(div().text_size(12.5).font_semibold().text_color(t.foreground).child(title))
+        .children(
+          list.length === 0
+            ? [div().text_size(11.5).text_color(t.dim).child("No player stats recorded yet.")]
+            : list.map((p, idx) =>
+                h_flex()
+                  .id(`${id}-${idx}`)
+                  .w_full()
+                  .gap(8)
+                  .py(2)
+                  .items_center()
+                  .text_size(11.5)
+                  .child(div().w(18).text_color(t.accent).font_semibold().child(`${idx + 1}`))
+                  .child(div().flex_1().min_w(0).text_color(t.foreground).child(p.name))
+                  .child(div().w(28).text_color(t.dim).child(p.position))
+                  .child(div().w(34).text_color(t.dim).child(`${p.appearances} apps`))
+                  .child(
+                    div()
+                      .w(28)
+                      .font_semibold()
+                      .text_color(t.done)
+                      .child(`${isGoals ? p.goals : p.assists}${isGoals ? "G" : "A"}`)
+                  )
+              )
+        );
+
+    const h2h = stats?.headToHead;
+    return v_flex()
+      .flex_1()
+      .min_h(0)
+      .w_full()
+      .p(12)
+      .gap(10)
+      .child(
+        h_flex()
+          .w_full()
+          .gap(10)
+          .items_center()
+          .child(
+            this.renderButton("tl-back-stats", "← Back to Dashboard", t, (_e, cx) => {
+              this.view = "dashboard";
+              cx.notify();
+            })
+          )
+          .child(
+            div()
+              .flex_1()
+              .text_size(13)
+              .font_semibold()
+              .text_color(t.foreground)
+              .child(`${this.config.team} · Club Stats & Head-to-Head`)
+          )
+      )
+      .child(
+        h_flex()
+          .w_full()
+          .gap(10)
+          .child(renderLeaderCard("tl-scorers", "Top Scorers", stats?.topScorers ?? [], true))
+          .child(renderLeaderCard("tl-assisters", "Top Assisters", stats?.topAssisters ?? [], false))
+      )
+      .child(
+        v_flex()
+          .flex_1()
+          .min_h(0)
+          .w_full()
+          .p(10)
+          .gap(6)
+          .rounded(8)
+          .border_1()
+          .border_color(t.border)
+          .bg(t.surface)
+          .child(
+            h_flex()
+              .w_full()
+              .justify_between()
+              .child(
+                div()
+                  .text_size(12.5)
+                  .font_semibold()
+                  .text_color(t.foreground)
+                  .child(h2h ? `Head-to-Head · ${h2h.title}` : "Head-to-Head")
+              )
+              .when(Boolean(h2h?.summary), (el) =>
+                el.child(div().text_size(11.5).text_color(t.accent).child(h2h.summary))
+              )
+          )
+          .children(
+            !(h2h?.matches?.length)
+              ? [div().text_size(11.5).text_color(t.dim).child("No upcoming head-to-head history available.")]
+              : h2h.matches.map((m, mi) =>
+                  h_flex()
+                    .id(`tl-h2h-${mi}`)
+                    .w_full()
+                    .gap(10)
+                    .py(3)
+                    .text_size(12)
+                    .child(div().w(90).text_color(t.dim).child(m.date))
+                    .child(
+                      div()
+                        .flex_1()
+                        .text_color(t.foreground)
+                        .child(`${m.homeTeam} ${m.homeScore} – ${m.awayScore} ${m.awayTeam}`)
+                    )
+                )
+          )
+      );
   }
 
   renderReaderView(t) {
@@ -1544,6 +1672,8 @@ export default class Touchline extends View {
       );
     } else if (this.view === "lineups") {
       root = root.child(this.renderLineupsView(t));
+    } else if (this.view === "stats") {
+      root = root.child(this.renderStatsView(t));
     } else if (this.view === "reader") {
       root = root.child(this.renderReaderView(t));
     } else if (this.view === "feeds") {

@@ -51,6 +51,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         ViewMode::Dashboard => draw_dashboard(frame, app, chunks[1], now_unix),
         ViewMode::FullTable(comp) => draw_full_table(frame, app, comp, chunks[1]),
         ViewMode::Lineups => draw_lineups(frame, app, chunks[1]),
+        ViewMode::Stats => draw_stats(frame, app, chunks[1]),
         ViewMode::Reader => draw_reader(frame, app, chunks[1], now_unix),
         ViewMode::FeedManager => draw_feed_manager(frame, app, chunks[1]),
     }
@@ -763,6 +764,125 @@ fn draw_full_table(frame: &mut Frame, app: &App, comp: &Competition, area: Rect)
     frame.render_stateful_widget(table, area, &mut table_state);
 }
 
+fn draw_stats(frame: &mut Frame, app: &App, area: Rect) {
+    let outer = Block::default()
+        .title(format!(" {} · Club Stats & Head-to-Head ([Esc] Back) ", app.config.team))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Cyan));
+    let inner = outer.inner(area);
+    frame.render_widget(outer, area);
+
+    let Some(ref stats) = app.stats else {
+        frame.render_widget(
+            Paragraph::new("Loading club stats & head-to-head...")
+                .style(Style::default().fg(Color::DarkGray)),
+            inner,
+        );
+        return;
+    };
+
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
+        .split(inner);
+
+    let top = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(rows[0]);
+
+    let render_leaders = |frame: &mut Frame,
+                          title: &str,
+                          list: &[crate::stats::PlayerStat],
+                          is_goals: bool,
+                          rect: Rect| {
+        let block = Block::default()
+            .title(title)
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(Color::DarkGray));
+        let card = block.inner(rect);
+        frame.render_widget(block, rect);
+
+        if list.is_empty() {
+            frame.render_widget(
+                Paragraph::new("No player stats recorded yet.")
+                    .style(Style::default().fg(Color::DarkGray)),
+                card,
+            );
+            return;
+        }
+        let metric = if is_goals { "G" } else { "A" };
+        let mut lines = vec![Line::from(Span::styled(
+            format!("  #  {:<22} {:<4} {:>4} {:>4}", "Player", "Pos", "Apps", metric),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ))];
+        for (i, p) in list.iter().enumerate() {
+            let val = if is_goals { p.goals } else { p.assists };
+            lines.push(Line::from(vec![
+                Span::styled(format!(" {:>2}  ", i + 1), Style::default().fg(Color::Yellow)),
+                Span::raw(format!("{:<22} ", truncate(&p.name, 22))),
+                Span::styled(format!("{:<4} ", p.position), Style::default().fg(Color::DarkGray)),
+                Span::styled(format!("{:>4} ", p.appearances), Style::default().fg(Color::Gray)),
+                Span::styled(
+                    format!("{:>4}", val),
+                    Style::default()
+                        .fg(Color::Green)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]));
+        }
+        frame.render_widget(Paragraph::new(lines), card);
+    };
+
+    render_leaders(frame, " Top Scorers ", &stats.top_scorers, true, top[0]);
+    render_leaders(frame, " Top Assisters ", &stats.top_assisters, false, top[1]);
+
+    let h2h_title = stats
+        .head_to_head
+        .as_ref()
+        .map(|h| format!(" Head-to-Head · {} ({}) ", h.title, h.summary))
+        .unwrap_or_else(|| " Head-to-Head ".to_string());
+    let h2h_block = Block::default()
+        .title(h2h_title)
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::DarkGray));
+    let h2h_inner = h2h_block.inner(rows[1]);
+    frame.render_widget(h2h_block, rows[1]);
+
+    if let Some(ref h2h) = stats.head_to_head {
+        if h2h.matches.is_empty() {
+            frame.render_widget(
+                Paragraph::new("No recent head-to-head results found.")
+                    .style(Style::default().fg(Color::DarkGray)),
+                h2h_inner,
+            );
+        } else {
+            let lines: Vec<Line<'static>> = h2h
+                .matches
+                .iter()
+                .map(|m| {
+                    Line::from(vec![
+                        Span::styled(format!("{:<12} ", m.date), Style::default().fg(Color::DarkGray)),
+                        Span::styled(
+                            format!("{} {} – {} {}", m.home_team, m.home_score, m.away_score, m.away_team),
+                            Style::default().fg(Color::White),
+                        ),
+                    ])
+                })
+                .collect();
+            frame.render_widget(Paragraph::new(lines), h2h_inner);
+        }
+    } else {
+        frame.render_widget(
+            Paragraph::new("No upcoming fixture head-to-head data available.")
+                .style(Style::default().fg(Color::DarkGray)),
+            h2h_inner,
+        );
+    }
+}
+
 fn draw_reader(frame: &mut Frame, app: &App, area: Rect, now_unix: i64) {
     let block = Block::default()
         .title(" Reader View ([j/k] Scroll · [o] Browser · [Esc] Back) ")
@@ -869,7 +989,7 @@ fn draw_feed_manager(frame: &mut Frame, app: &App, area: Rect) {
 
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     let mut spans = vec![Span::styled(
-        "[1-9] Tables [l] Line-ups [Space] Read [u] Unread [s] Source [f] Feeds [t] Team [r] Refresh [q]",
+        "[1-2] Tables [3] Stats [l] Line-ups [Space] Read [u] Unread [s] Source [f] Feeds [t] Team [q]",
         Style::default().fg(Color::DarkGray),
     )];
 
@@ -1063,6 +1183,7 @@ mod tests {
         let cache = AppStateCache {
             tables,
             matchday: None,
+            stats: None,
             articles: vec![NewsArticle {
                 id: "a1".to_string(),
                 title: "Ødegaard leads Arsenal to victory".to_string(),

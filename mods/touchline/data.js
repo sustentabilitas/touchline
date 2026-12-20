@@ -1,5 +1,6 @@
 import { parseFeedXml, mergeAndSortArticles } from "./rss.js";
 import { fetchMatchday } from "./matchday.js";
+import { fetchClubStats } from "./stats.js";
 
 export const PL_URL = "https://site.api.espn.com/apis/v2/sports/soccer/eng.1/standings";
 export const UCL_URL = "https://site.api.espn.com/apis/v2/sports/soccer/uefa.champions/standings";
@@ -163,7 +164,7 @@ export function loadCache() {
     const raw = localStorage.getItem(CACHE_KEY);
     if (raw) return JSON.parse(raw);
   } catch {}
-  return { tables: {}, matchday: null, articles: [], lastUpdated: null };
+  return { tables: {}, matchday: null, stats: null, articles: [], lastUpdated: null };
 }
 
 export function saveCache(cache) {
@@ -249,10 +250,22 @@ export async function fetchAllData(config, existingTables = {}) {
     fetchMatchday(teamId, config.team, competitions, config.rivals ?? []),
   ]);
 
+  const primarySlug = tableSlugs[0] ?? "eng.1";
+  const nextSlug = matchday?.nextFixture
+    ? competitions.find((s) => competitionMeta(s).tag === matchday.nextFixture.competition) ?? primarySlug
+    : null;
+  const stats = await fetchClubStats(
+    primarySlug,
+    teamId,
+    nextSlug,
+    matchday?.nextFixture?.eventId ?? null
+  );
+
   const articles = mergeAndSortArticles(batches);
   return {
     tables,
     matchday,
+    stats,
     teamId,
     logoUrl,
     articles,

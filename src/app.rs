@@ -7,6 +7,7 @@ use crate::matchday::MatchdayInfo;
 use crate::news::NewsArticle;
 use crate::standings::{Competition, CompetitionTable};
 use crate::state::AppStateCache;
+use crate::stats::ClubStats;
 
 const FALLBACK_TEAMS: &[&str] = &[
     "AC Milan",
@@ -47,6 +48,7 @@ pub enum ViewMode {
     Dashboard,
     FullTable(Competition),
     Lineups,
+    Stats,
     Reader,
     FeedManager,
 }
@@ -71,6 +73,7 @@ pub struct App {
     pub config: Config,
     pub tables: BTreeMap<String, CompetitionTable>,
     pub matchday: Option<MatchdayInfo>,
+    pub stats: Option<ClubStats>,
     pub logo: Option<LogoCells>,
     pub articles: Vec<NewsArticle>,
     pub read_ids: HashSet<String>,
@@ -98,6 +101,7 @@ impl App {
             config,
             tables: cache.tables,
             matchday: cache.matchday,
+            stats: cache.stats,
             logo: None,
             articles: cache.articles,
             read_ids: cache.read_article_ids,
@@ -124,6 +128,7 @@ impl App {
         AppStateCache {
             tables: self.tables.clone(),
             matchday: self.matchday.clone(),
+            stats: self.stats.clone(),
             articles: self.articles.clone(),
             last_updated_unix: self.last_updated_unix,
             read_article_ids: self.read_ids.clone(),
@@ -325,7 +330,11 @@ impl App {
     pub fn active_table(&self) -> Option<&CompetitionTable> {
         match &self.view {
             ViewMode::FullTable(comp) => self.tables.get(comp.slug()),
-            ViewMode::Dashboard | ViewMode::Lineups | ViewMode::Reader | ViewMode::FeedManager => None,
+            ViewMode::Dashboard
+            | ViewMode::Lineups
+            | ViewMode::Stats
+            | ViewMode::Reader
+            | ViewMode::FeedManager => None,
         }
     }
 
@@ -427,7 +436,7 @@ impl App {
                 let max_row = self.config.feeds.len();
                 self.feed_selected = (self.feed_selected + 1).min(max_row);
             }
-            ViewMode::Lineups => {}
+            ViewMode::Lineups | ViewMode::Stats => {}
         }
     }
 
@@ -450,7 +459,7 @@ impl App {
             ViewMode::FeedManager => {
                 self.feed_selected = self.feed_selected.saturating_sub(1);
             }
-            ViewMode::Lineups => {}
+            ViewMode::Lineups | ViewMode::Stats => {}
         }
     }
 

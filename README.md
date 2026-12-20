@@ -24,7 +24,8 @@ These are the main keys in the **Herdr TUI** dashboard:
 | Key | Does |
 | --- | --- |
 | `1`–`9` | Expand the full standings table for any configured league competition |
-| `3` / `l` | Open side-by-side **Line-ups** (Starting XI, formation & substitutes) |
+| `3` / `x` | Open **Club Stats Drawer** (top scorers, top assisters & upcoming opponent head-to-head) |
+| `l` | Open side-by-side **Line-ups** (Starting XI, formation & substitutes) |
 | `Esc` / `0` | Return to the unified dashboard |
 | `j` / `k` or `↑` / `↓` | Move through team news (or scroll rows in full-table views) |
 | `Space` | Open **In-Pane Reader View** to read a clean excerpt inside Touchline (`o` opens browser) |

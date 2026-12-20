@@ -26,6 +26,7 @@ use touchline::news::{effective_feeds, fetch_feed, merge_and_sort_articles, News
 use touchline::reader::fetch_article_excerpt;
 use touchline::standings::{fetch_standings, Competition, CompetitionTable};
 use touchline::state::{load_state, save_state};
+use touchline::stats::{fetch_club_stats, ClubStats};
 use touchline::{ui, PLUGIN_ID};
 
 #[derive(Debug, Parser)]
@@ -58,6 +59,7 @@ enum BgEvent {
     Standings(Competition, std::result::Result<CompetitionTable, String>),
     News(Vec<NewsArticle>, Vec<String>),
     Matchday(Box<MatchdayInfo>),
+    Stats(Box<ClubStats>),
     Logo(Option<LogoCells>),
     Reader {
         article_id: String,
@@ -324,6 +326,24 @@ async fn run_status(compact: bool, live_only: bool) -> Result<()> {
     Ok(())
 }
 
+fn spawn_stats(
+    client: reqwest::Client,
+    primary_comp: Competition,
+    team_id: String,
+    next_event: Option<(Competition, String)>,
+    tx: mpsc::UnboundedSender<BgMessage>,
+    generation: u64,
+) {
+    tokio::spawn(async move {
+        let next_ref = next_event.as_ref().map(|(c, id)| (c, id.as_str()));
+        let stats = fetch_club_stats(&client, &primary_comp, &team_id, next_ref).await;
+        let _ = tx.send(BgMessage {
+            generation,
+            event: BgEvent::Stats(Box::new(stats)),
+        });
+    });
+}
+
 fn spawn_logo(
     client: reqwest::Client,
     state_dir: std::path::PathBuf,
@@ -520,13 +540,17 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Vec<AppAction> {
             app.view = ViewMode::Lineups;
             Vec::new()
         }
+        KeyCode::Char('x') => {
+            app.view = ViewMode::Stats;
+            Vec::new()
+        }
         KeyCode::Char(c @ '1'..='9') => {
             let idx = (c as usize) - ('1' as usize);
             let table_comps = app.table_competitions();
             if let Some(comp) = table_comps.get(idx) {
                 app.open_full_table(comp.clone());
             } else if c == '3' {
-                app.view = ViewMode::Lineups;
+                app.view = ViewMode::Stats;
             }
             Vec::new()
         }
@@ -849,8 +873,34 @@ async fn run_event_loop(
                         app.warnings.extend(warnings);
                     }
                     BgEvent::Matchday(info) => {
+                        let next_ev = info
+                            .next_fixture
+                            .as_ref()
+                            .map(|f| (f.competition.clone(), f.event_id.clone()));
                         app.matchday = Some(*info);
+                        let resolved_id = app.resolved_team_id();
+                        if !resolved_id.is_empty() {
+                            let primary_comp = app
+                                .table_competitions()
+                                .into_iter()
+                                .next()
+                                .unwrap_or_else(Competition::premier_league);
+                            spawn_stats(
+                                client.clone(),
+                                primary_comp,
+                                resolved_id,
+                                next_ev,
+                                bg_tx.clone(),
+                                generation,
+                            );
+                        }
                         app.last_updated_unix = Some(Utc::now().timestamp());
+                        if let Err(err) = save_state(&paths.state_file(), &app.to_state_cache()) {
+                            app.warnings.push(format!("state save failed: {err}"));
+                        }
+                    }
+                    BgEvent::Stats(stats) => {
+                        app.stats = Some(*stats);
                         if let Err(err) = save_state(&paths.state_file(), &app.to_state_cache()) {
                             app.warnings.push(format!("state save failed: {err}"));
                         }
