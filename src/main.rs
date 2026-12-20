@@ -550,6 +550,10 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Vec<AppAction> {
             app.view = ViewMode::Stats;
             Vec::new()
         }
+        KeyCode::Char('v') => {
+            app.open_fixtures();
+            Vec::new()
+        }
         KeyCode::Char(c @ '1'..='9') => {
             let idx = (c as usize) - ('1' as usize);
             let table_comps = app.table_competitions();
@@ -984,6 +988,12 @@ mod tests {
 
         assert_eq!(handle_key(&mut app, press(KeyCode::Char('2'))), Vec::new());
         assert_eq!(app.view, ViewMode::FullTable(Competition::champions_league()));
+
+        assert_eq!(handle_key(&mut app, press(KeyCode::Esc)), Vec::new());
+        assert_eq!(app.view, ViewMode::Dashboard);
+
+        assert_eq!(handle_key(&mut app, press(KeyCode::Char('v'))), Vec::new());
+        assert_eq!(app.view, ViewMode::Fixtures);
 
         assert_eq!(handle_key(&mut app, press(KeyCode::Esc)), Vec::new());
         assert_eq!(app.view, ViewMode::Dashboard);

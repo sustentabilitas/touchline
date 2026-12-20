@@ -52,6 +52,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         ViewMode::FullTable(comp) => draw_full_table(frame, app, comp, chunks[1]),
         ViewMode::Lineups => draw_lineups(frame, app, chunks[1]),
         ViewMode::Stats => draw_stats(frame, app, chunks[1]),
+        ViewMode::Fixtures => {}
         ViewMode::Reader => draw_reader(frame, app, chunks[1], now_unix),
         ViewMode::FeedManager => draw_feed_manager(frame, app, chunks[1]),
     }

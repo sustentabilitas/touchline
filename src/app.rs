@@ -49,6 +49,7 @@ pub enum ViewMode {
     FullTable(Competition),
     Lineups,
     Stats,
+    Fixtures,
     Reader,
     FeedManager,
 }
@@ -87,6 +88,7 @@ pub struct App {
     pub reader_paragraphs: Vec<String>,
     pub reader_loading: bool,
     pub reader_scroll: u16,
+    pub fixtures_scroll: u16,
     pub feed_selected: usize,
     pub refreshing: bool,
     pub warnings: Vec<String>,
@@ -117,6 +119,7 @@ impl App {
             reader_paragraphs: Vec::new(),
             reader_loading: false,
             reader_scroll: 0,
+            fixtures_scroll: 0,
             feed_selected: 0,
             refreshing: false,
             warnings: Vec::new(),
@@ -336,6 +339,7 @@ impl App {
             ViewMode::Dashboard
             | ViewMode::Lineups
             | ViewMode::Stats
+            | ViewMode::Fixtures
             | ViewMode::Reader
             | ViewMode::FeedManager => None,
         }
@@ -435,6 +439,9 @@ impl App {
             ViewMode::Reader => {
                 self.reader_scroll = self.reader_scroll.saturating_add(1);
             }
+            ViewMode::Fixtures => {
+                self.fixtures_scroll = self.fixtures_scroll.saturating_add(1);
+            }
             ViewMode::FeedManager => {
                 let max_row = self.config.feeds.len();
                 self.feed_selected = (self.feed_selected + 1).min(max_row);
@@ -459,11 +466,19 @@ impl App {
             ViewMode::Reader => {
                 self.reader_scroll = self.reader_scroll.saturating_sub(1);
             }
+            ViewMode::Fixtures => {
+                self.fixtures_scroll = self.fixtures_scroll.saturating_sub(1);
+            }
             ViewMode::FeedManager => {
                 self.feed_selected = self.feed_selected.saturating_sub(1);
             }
             ViewMode::Lineups | ViewMode::Stats => {}
         }
+    }
+
+    pub fn open_fixtures(&mut self) {
+        self.view = ViewMode::Fixtures;
+        self.fixtures_scroll = 0;
     }
 
     pub fn open_full_table(&mut self, comp: Competition) {
@@ -721,5 +736,24 @@ mod tests {
         let actions = app.confirm_team_picker();
         assert_eq!(actions, vec![AppAction::SaveConfig, AppAction::Refresh]);
         assert_eq!(app.config.team, "Wrexham");
+    }
+
+    #[test]
+    fn fixtures_view_opens_and_scrolls() {
+        let mut app = App::new(Config::default(), AppStateCache::default(), false);
+
+        app.open_fixtures();
+        assert_eq!(app.view, ViewMode::Fixtures);
+        assert_eq!(app.fixtures_scroll, 0);
+
+        app.move_down();
+        app.move_down();
+        assert_eq!(app.fixtures_scroll, 2);
+
+        app.move_up();
+        assert_eq!(app.fixtures_scroll, 1);
+
+        app.open_fixtures();
+        assert_eq!(app.fixtures_scroll, 0);
     }
 }
