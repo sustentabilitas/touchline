@@ -1,9 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseFeedXml, mergeAndSortArticles, relativeAge } from "./rss.js";
+import { parseFeedXml, mergeAndSortArticles, relativeAge, filterArticles, matchesKeywords } from "./rss.js";
 import { parseEspnStandings, findTeamIndex, contextRows } from "./data.js";
 import { parseLiveMatch, parseCompletedSchedule, parseLineups } from "./matchday.js";
 import { computeBadge, diffAlerts } from "./alerts.js";
+import { extractReadableParagraphs } from "./reader.js";
 
 test("parses RSS 2.0 and Atom feeds with CDATA, HTML stripping, team filtering, and deduplication", () => {
   const rss = `<rss><channel>
@@ -201,4 +202,32 @@ test("diffs kick-off, goal, full-time, breaking news alerts and dock badge", () 
   assert.match(ft.notifications[0].title, /Full Time/);
   assert.equal(ft.badge, null);
   assert.equal(computeBadge(null, [{ id: "u1" }, { id: "u2" }], new Set(["u1"])), "1");
+});
+
+test("extracts readable article paragraphs and applies unread/source/keyword filters", () => {
+  const html = `
+    <html><body>
+      <nav><p>Navigation links that should never be extracted into reader view</p></nav>
+      <p>We use cookies and privacy policy settings on this site.</p>
+      <p>Arsenal confirmed Saka&rsquo;s injury update ahead of the Champions League clash.</p>
+    </body></html>
+  `;
+  const paras = extractReadableParagraphs(html, 5);
+  assert.equal(paras.length, 1);
+  assert.match(paras[0], /Saka's injury update/);
+
+  const arts = [
+    { id: "1", title: "Arsenal injury update", summary: "", source: "BBC Sport" },
+    { id: "2", title: "Transfer rumour mill", summary: "", source: "Sky Sports" },
+    { id: "3", title: "Arsenal training report", summary: "", source: "Guardian" },
+  ];
+  assert.equal(matchesKeywords(arts[0], ["injury", "transfer"]), true);
+  const filtered = filterArticles(arts, {
+    readIds: new Set(["3"]),
+    unreadOnly: true,
+    sourceFilter: "BBC Sport",
+    muteKeywords: ["rumour"],
+  });
+  assert.equal(filtered.length, 1);
+  assert.equal(filtered[0].id, "1");
 });

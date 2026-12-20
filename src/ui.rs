@@ -51,6 +51,8 @@ pub fn draw(frame: &mut Frame, app: &App) {
         ViewMode::Dashboard => draw_dashboard(frame, app, chunks[1], now_unix),
         ViewMode::FullTable(comp) => draw_full_table(frame, app, comp, chunks[1]),
         ViewMode::Lineups => draw_lineups(frame, app, chunks[1]),
+        ViewMode::Reader => draw_reader(frame, app, chunks[1], now_unix),
+        ViewMode::FeedManager => draw_feed_manager(frame, app, chunks[1]),
     }
 
     draw_footer(frame, app, chunks[2]);
@@ -431,7 +433,14 @@ fn draw_standings_card(
 }
 
 fn draw_news_panel(frame: &mut Frame, app: &App, area: Rect, now_unix: i64) {
-    let title = format!(" Team News ({}) ", app.config.team);
+    let mut title = format!(" Team News ({})", app.config.team);
+    if app.unread_only {
+        title.push_str(" · Unread");
+    }
+    if let Some(ref src) = app.source_filter {
+        title.push_str(&format!(" · [{src}]"));
+    }
+    title.push(' ');
     let outer = Block::default()
         .title(title)
         .borders(Borders::ALL)
@@ -447,10 +456,13 @@ fn draw_news_panel(frame: &mut Frame, app: &App, area: Rect, now_unix: i64) {
 
     let list_area = sections[0];
     let preview_area = sections[1];
+    let visible = app.visible_articles();
 
-    if app.articles.is_empty() {
+    if visible.is_empty() {
         let msg = if app.refreshing {
             "Fetching team news..."
+        } else if app.unread_only || app.source_filter.is_some() {
+            "No articles match active filters — press [u] or [s] to clear"
         } else {
             "No articles yet — press [r] to refresh"
         };
@@ -464,15 +476,20 @@ fn draw_news_panel(frame: &mut Frame, app: &App, area: Rect, now_unix: i64) {
     } else {
         let total_width = list_area.width as usize;
 
-        let items: Vec<ListItem<'static>> = app
-            .articles
+        let items: Vec<ListItem<'static>> = visible
             .iter()
             .map(|article| {
                 let is_read = app.is_read(&article.id);
+                let highlighted = app.is_highlighted(article);
                 let dot_span = if is_read {
                     Span::raw("  ")
                 } else {
                     Span::styled("● ", Style::default().fg(Color::Green))
+                };
+                let star_span = if highlighted {
+                    Span::styled("★ ", Style::default().fg(Color::Yellow))
+                } else {
+                    Span::raw("")
                 };
 
                 let source_badge = format!(" [{}]", article.source);
@@ -483,19 +500,24 @@ fn draw_news_panel(frame: &mut Frame, app: &App, area: Rect, now_unix: i64) {
                     format!(" {age}")
                 };
 
-                // Reserve space for highlight symbol (2), dot (2), source badge, and relative age
-                let reserved = 4 + source_badge.chars().count() + age_text.chars().count();
+                let star_w = if highlighted { 2 } else { 0 };
+                let reserved = 4 + star_w + source_badge.chars().count() + age_text.chars().count();
                 let title_budget = total_width.saturating_sub(reserved).max(12);
                 let truncated_title = truncate(&article.title, title_budget);
 
                 let title_style = if is_read {
                     Style::default().fg(Color::DarkGray)
+                } else if highlighted {
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default().add_modifier(Modifier::BOLD)
                 };
 
                 let line = Line::from(vec![
                     dot_span,
+                    star_span,
                     Span::styled(truncated_title, title_style),
                     Span::styled(source_badge, Style::default().fg(Color::Cyan)),
                     Span::styled(age_text, Style::default().fg(Color::DarkGray)),
@@ -515,7 +537,7 @@ fn draw_news_panel(frame: &mut Frame, app: &App, area: Rect, now_unix: i64) {
             );
 
         let mut list_state = ListState::default();
-        list_state.select(Some(app.news_selected.min(app.articles.len() - 1)));
+        list_state.select(Some(app.news_selected.min(visible.len() - 1)));
         frame.render_stateful_widget(list, list_area, &mut list_state);
     }
 
@@ -697,9 +719,113 @@ fn draw_full_table(frame: &mut Frame, app: &App, comp: &Competition, area: Rect)
     frame.render_stateful_widget(table, area, &mut table_state);
 }
 
+fn draw_reader(frame: &mut Frame, app: &App, area: Rect, now_unix: i64) {
+    let block = Block::default()
+        .title(" Reader View ([j/k] Scroll · [o] Browser · [Esc] Back) ")
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Cyan));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let Some(ref article) = app.reader_article else {
+        frame.render_widget(
+            Paragraph::new("No article selected.").style(Style::default().fg(Color::DarkGray)),
+            inner,
+        );
+        return;
+    };
+
+    let mut lines: Vec<Line<'static>> = vec![
+        Line::from(Span::styled(
+            article.title.clone(),
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from(vec![
+            Span::styled(
+                format!("[{}]", article.source),
+                Style::default().fg(Color::Cyan),
+            ),
+            Span::raw("  "),
+            Span::styled(
+                relative_age(article.published_unix, now_unix),
+                Style::default().fg(Color::DarkGray),
+            ),
+            Span::raw("  "),
+            Span::styled(article.url.clone(), Style::default().fg(Color::Blue)),
+        ]),
+        Line::from(""),
+    ];
+
+    if app.reader_loading {
+        lines.push(Line::from(Span::styled(
+            "Fetching full readable excerpt...",
+            Style::default().fg(Color::Yellow),
+        )));
+        lines.push(Line::from(""));
+    }
+
+    for para in &app.reader_paragraphs {
+        lines.push(Line::from(para.clone()));
+        lines.push(Line::from(""));
+    }
+
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: true })
+            .scroll((app.reader_scroll, 0)),
+        inner,
+    );
+}
+
+fn draw_feed_manager(frame: &mut Frame, app: &App, area: Rect) {
+    let block = Block::default()
+        .title(" Feed Manager ([Space/Enter] Toggle Default · [d] Remove Custom · [Esc] Back) ")
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Cyan));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let default_mark = if app.config.use_default_feeds { "[x]" } else { "[ ]" };
+    let mut items = vec![ListItem::new(Line::from(vec![
+        Span::styled(
+            format!("{default_mark} Default Curated Feeds "),
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            "(BBC Sport, Guardian, Sky Sports, Google News)",
+            Style::default().fg(Color::DarkGray),
+        ),
+    ]))];
+
+    for feed in &app.config.feeds {
+        let mode = if feed.filter_by_team { "team-filtered" } else { "all items" };
+        items.push(ListItem::new(Line::from(vec![
+            Span::styled("    ", Style::default()),
+            Span::styled(feed.name.clone(), Style::default().fg(Color::White)),
+            Span::styled(format!("  {}  ({mode})", feed.url), Style::default().fg(Color::DarkGray)),
+        ])));
+    }
+
+    let list = List::new(items)
+        .highlight_symbol("▸ ")
+        .highlight_style(
+            Style::default()
+                .bg(Color::DarkGray)
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        );
+    let mut state = ListState::default();
+    state.select(Some(app.feed_selected.min(app.config.feeds.len())));
+    frame.render_stateful_widget(list, inner, &mut state);
+}
+
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     let mut spans = vec![Span::styled(
-        "[1] PL  [2] UCL  [3] Line-ups  [Enter] Open  [m] Read  [t] Team  [r] Refresh  [q] Quit",
+        "[1-9] Tables [l] Line-ups [Space] Read [u] Unread [s] Source [f] Feeds [t] Team [r] Refresh [q]",
         Style::default().fg(Color::DarkGray),
     )];
 

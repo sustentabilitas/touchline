@@ -27,7 +27,10 @@ These are the main keys in the **Herdr TUI** dashboard:
 | `3` / `l` | Open side-by-side **Line-ups** (Starting XI, formation & substitutes) |
 | `Esc` / `0` | Return to the unified dashboard |
 | `j` / `k` or `↑` / `↓` | Move through team news (or scroll rows in full-table views) |
+| `Space` | Open **In-Pane Reader View** to read a clean excerpt inside Touchline (`o` opens browser) |
 | `Enter` / `o` | Open the selected article in your default browser and mark it read |
+| `u` / `s` | Toggle **Unread-only** news filter / cycle **Source** filter |
+| `f` | Open **In-UI Feed Manager** (toggle default feeds or remove custom feeds) |
 | `m` / `M` | Toggle read/unread on the selected article / mark all articles read |
 | `t` | Open the inline club picker (fuzzy-search PL & UCL clubs or type any name) |
 | `r` | Force refresh standings and all RSS/Atom feeds |
@@ -102,6 +105,10 @@ use_default_feeds = true
 #          eng.w.1 (WSL), esp.1 (La Liga), ita.1 (Serie A), ger.1 (Bundesliga), fra.1 (Ligue 1)
 # Cups (live scores, fixtures, form & line-ups): eng.fa (FA Cup), eng.league_cup (Carabao Cup)
 competitions = ["eng.1", "uefa.champions", "eng.fa", "eng.league_cup"]
+
+# Highlight matching news items with ★ and hide muted keywords
+highlight_keywords = ["injury", "lineup", "transfer", "confirmed"]
+mute_keywords = []
 
 # Optional custom RSS/Atom feeds (filter_by_team defaults to false for club-specific feeds)
 [[feeds]]

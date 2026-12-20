@@ -116,6 +116,8 @@ export function contextRows(table, query, window = 5) {
   }));
 }
 
+export const DEFAULT_HIGHLIGHT_KEYWORDS = ["injury", "lineup", "transfer", "confirmed"];
+
 export function loadConfig() {
   try {
     const raw = localStorage.getItem(CONFIG_KEY);
@@ -129,6 +131,10 @@ export function loadConfig() {
           Array.isArray(parsed.competitions) && parsed.competitions.length
             ? parsed.competitions
             : [...DEFAULT_COMPETITIONS],
+        highlightKeywords: Array.isArray(parsed.highlightKeywords)
+          ? parsed.highlightKeywords
+          : [...DEFAULT_HIGHLIGHT_KEYWORDS],
+        muteKeywords: Array.isArray(parsed.muteKeywords) ? parsed.muteKeywords : [],
         customFeeds: Array.isArray(parsed.customFeeds) ? parsed.customFeeds : [],
       };
     }
@@ -138,6 +144,8 @@ export function loadConfig() {
     useDefaultFeeds: true,
     alertsEnabled: true,
     competitions: [...DEFAULT_COMPETITIONS],
+    highlightKeywords: [...DEFAULT_HIGHLIGHT_KEYWORDS],
+    muteKeywords: [],
     customFeeds: [],
   };
 }

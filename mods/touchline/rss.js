@@ -187,3 +187,23 @@ export function relativeAge(publishedUnix, nowUnix = Math.floor(Date.now() / 100
   if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
   return `${Math.floor(diff / 86400)}d ago`;
 }
+
+export function matchesKeywords(article, keywords) {
+  const list = (keywords ?? [])
+    .map((k) => String(k ?? "").trim().toLowerCase())
+    .filter(Boolean);
+  if (!list.length) return false;
+  const hay = `${article?.title ?? ""} ${article?.summary ?? ""}`.toLowerCase();
+  return list.some((k) => hay.includes(k));
+}
+
+export function filterArticles(articles, { readIds, unreadOnly, sourceFilter, muteKeywords }) {
+  return (articles ?? []).filter((a) => {
+    if (matchesKeywords(a, muteKeywords)) return false;
+    if (unreadOnly && readIds?.has(a.id)) return false;
+    if (sourceFilter && String(a.source ?? "").toLowerCase() !== sourceFilter.toLowerCase()) {
+      return false;
+    }
+    return true;
+  });
+}

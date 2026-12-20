@@ -47,6 +47,8 @@ pub enum ViewMode {
     Dashboard,
     FullTable(Competition),
     Lineups,
+    Reader,
+    FeedManager,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +57,11 @@ pub enum AppAction {
     Quit,
     Refresh,
     OpenUrl(String),
+    FetchReader {
+        article_id: String,
+        url: String,
+        fallback_summary: String,
+    },
     SaveConfig,
     SaveState,
 }
@@ -71,6 +78,13 @@ pub struct App {
     pub view: ViewMode,
     pub news_selected: usize,
     pub table_selected: usize,
+    pub unread_only: bool,
+    pub source_filter: Option<String>,
+    pub reader_article: Option<NewsArticle>,
+    pub reader_paragraphs: Vec<String>,
+    pub reader_loading: bool,
+    pub reader_scroll: u16,
+    pub feed_selected: usize,
     pub refreshing: bool,
     pub warnings: Vec<String>,
     pub team_picker_open: bool,
@@ -91,6 +105,13 @@ impl App {
             view: ViewMode::Dashboard,
             news_selected: 0,
             table_selected: 0,
+            unread_only: false,
+            source_filter: None,
+            reader_article: None,
+            reader_paragraphs: Vec::new(),
+            reader_loading: false,
+            reader_scroll: 0,
+            feed_selected: 0,
             refreshing: false,
             warnings: Vec::new(),
             team_picker_open: open_picker_on_start,
@@ -120,8 +141,137 @@ impl App {
         self.read_ids.contains(id)
     }
 
+    pub fn is_muted(&self, article: &NewsArticle) -> bool {
+        if self.config.mute_keywords.is_empty() {
+            return false;
+        }
+        let hay = format!(
+            "{} {}",
+            article.title.to_lowercase(),
+            article.summary.to_lowercase()
+        );
+        self.config
+            .mute_keywords
+            .iter()
+            .map(|k| k.trim().to_lowercase())
+            .filter(|k| !k.is_empty())
+            .any(|k| hay.contains(&k))
+    }
+
+    pub fn is_highlighted(&self, article: &NewsArticle) -> bool {
+        if self.config.highlight_keywords.is_empty() {
+            return false;
+        }
+        let hay = format!(
+            "{} {}",
+            article.title.to_lowercase(),
+            article.summary.to_lowercase()
+        );
+        self.config
+            .highlight_keywords
+            .iter()
+            .map(|k| k.trim().to_lowercase())
+            .filter(|k| !k.is_empty())
+            .any(|k| hay.contains(&k))
+    }
+
+    pub fn available_sources(&self) -> Vec<String> {
+        let mut set = std::collections::BTreeSet::new();
+        for a in &self.articles {
+            if !self.is_muted(a) && !a.source.trim().is_empty() {
+                set.insert(a.source.clone());
+            }
+        }
+        set.into_iter().collect()
+    }
+
+    pub fn visible_articles(&self) -> Vec<&NewsArticle> {
+        self.articles
+            .iter()
+            .filter(|a| !self.is_muted(a))
+            .filter(|a| !self.unread_only || !self.read_ids.contains(&a.id))
+            .filter(|a| {
+                self.source_filter
+                    .as_deref()
+                    .map(|src| a.source.eq_ignore_ascii_case(src))
+                    .unwrap_or(true)
+            })
+            .collect()
+    }
+
     pub fn selected_article(&self) -> Option<&NewsArticle> {
-        self.articles.get(self.news_selected)
+        self.visible_articles().get(self.news_selected).copied()
+    }
+
+    pub fn toggle_unread_only(&mut self) {
+        self.unread_only = !self.unread_only;
+        let len = self.visible_articles().len();
+        self.news_selected = if len == 0 { 0 } else { self.news_selected.min(len - 1) };
+    }
+
+    pub fn cycle_source_filter(&mut self) {
+        let sources = self.available_sources();
+        if sources.is_empty() {
+            self.source_filter = None;
+            return;
+        }
+        self.source_filter = match self.source_filter.as_deref() {
+            None => sources.first().cloned(),
+            Some(curr) => sources
+                .iter()
+                .position(|s| s.eq_ignore_ascii_case(curr))
+                .and_then(|idx| sources.get(idx + 1).cloned()),
+        };
+        let len = self.visible_articles().len();
+        self.news_selected = if len == 0 { 0 } else { self.news_selected.min(len - 1) };
+    }
+
+    pub fn open_reader_for_selected(&mut self) -> Vec<AppAction> {
+        let Some(article) = self.selected_article().cloned() else {
+            return Vec::new();
+        };
+        let id = article.id.clone();
+        let url = article.url.clone();
+        let fallback_summary = article.summary.clone();
+        self.read_ids.insert(id.clone());
+        self.reader_article = Some(article);
+        self.reader_paragraphs = if fallback_summary.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![fallback_summary.clone()]
+        };
+        self.reader_loading = !url.trim().is_empty();
+        self.reader_scroll = 0;
+        self.view = ViewMode::Reader;
+
+        let mut actions = vec![AppAction::SaveState];
+        if !url.trim().is_empty() {
+            actions.push(AppAction::FetchReader {
+                article_id: id,
+                url,
+                fallback_summary,
+            });
+        }
+        actions
+    }
+
+    pub fn toggle_default_feeds(&mut self) -> Vec<AppAction> {
+        self.config.use_default_feeds = !self.config.use_default_feeds;
+        vec![AppAction::SaveConfig, AppAction::Refresh]
+    }
+
+    pub fn remove_selected_custom_feed(&mut self) -> Vec<AppAction> {
+        if self.feed_selected == 0 {
+            return Vec::new();
+        }
+        let custom_idx = self.feed_selected - 1;
+        if custom_idx < self.config.feeds.len() {
+            self.config.feeds.remove(custom_idx);
+            let max_row = self.config.feeds.len();
+            self.feed_selected = self.feed_selected.min(max_row);
+            return vec![AppAction::SaveConfig, AppAction::Refresh];
+        }
+        Vec::new()
     }
 
     pub fn configured_competitions(&self) -> Vec<Competition> {
@@ -156,7 +306,7 @@ impl App {
     pub fn active_table(&self) -> Option<&CompetitionTable> {
         match &self.view {
             ViewMode::FullTable(comp) => self.tables.get(comp.slug()),
-            ViewMode::Dashboard | ViewMode::Lineups => None,
+            ViewMode::Dashboard | ViewMode::Lineups | ViewMode::Reader | ViewMode::FeedManager => None,
         }
     }
 
@@ -240,7 +390,7 @@ impl App {
 
         match self.view {
             ViewMode::Dashboard => {
-                let len = self.articles.len();
+                let len = self.visible_articles().len();
                 if len > 0 {
                     self.news_selected = (self.news_selected + 1).min(len - 1);
                 }
@@ -250,6 +400,13 @@ impl App {
                 if len > 0 {
                     self.table_selected = (self.table_selected + 1).min(len - 1);
                 }
+            }
+            ViewMode::Reader => {
+                self.reader_scroll = self.reader_scroll.saturating_add(1);
+            }
+            ViewMode::FeedManager => {
+                let max_row = self.config.feeds.len();
+                self.feed_selected = (self.feed_selected + 1).min(max_row);
             }
             ViewMode::Lineups => {}
         }
@@ -267,6 +424,12 @@ impl App {
             }
             ViewMode::FullTable(_) => {
                 self.table_selected = self.table_selected.saturating_sub(1);
+            }
+            ViewMode::Reader => {
+                self.reader_scroll = self.reader_scroll.saturating_sub(1);
+            }
+            ViewMode::FeedManager => {
+                self.feed_selected = self.feed_selected.saturating_sub(1);
             }
             ViewMode::Lineups => {}
         }
