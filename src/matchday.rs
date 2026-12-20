@@ -108,6 +108,18 @@ pub struct MatchLineups {
     pub teams: Vec<TeamLineup>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RivalMatch {
+    pub rival_name: String,
+    pub competition: Competition,
+    pub is_live: bool,
+    pub status: String,
+    pub home_team: String,
+    pub away_team: String,
+    pub home_score: u32,
+    pub away_score: u32,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MatchdayInfo {
@@ -115,6 +127,7 @@ pub struct MatchdayInfo {
     pub next_fixture: Option<UpcomingFixture>,
     pub recent_form: Vec<CompletedMatch>,
     pub lineups: Option<MatchLineups>,
+    pub rival_matches: Vec<RivalMatch>,
 }
 
 impl MatchdayInfo {
@@ -505,20 +518,83 @@ pub fn format_local_kickoff(kickoff_unix: i64) -> String {
         .unwrap_or_default()
 }
 
+pub fn parse_rival_matches(
+    competition: &Competition,
+    body: &str,
+    rivals: &[String],
+) -> Result<Vec<RivalMatch>> {
+    if rivals.is_empty() {
+        return Ok(Vec::new());
+    }
+    let parsed = serde_json::from_str::<EspnEventsResponse>(body)
+        .with_context(|| format!("failed parsing {} scoreboard JSON", competition.title()))?;
+
+    let mut out = Vec::new();
+    for rival in rivals.iter().take(2) {
+        let needle = rival.trim().to_lowercase();
+        if needle.is_empty() {
+            continue;
+        }
+        for event in &parsed.events {
+            let Some(comp) = event.competitions.first() else {
+                continue;
+            };
+            let matches_rival = comp.competitors.iter().any(|c| {
+                let disp = c.team.display_name.to_lowercase();
+                let short = c
+                    .team
+                    .short_display_name
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase();
+                disp == needle
+                    || short == needle
+                    || disp.contains(&needle)
+                    || (!short.is_empty() && needle.contains(&short))
+            });
+            if !matches_rival {
+                continue;
+            }
+            let (Some(home), Some(away)) = (
+                comp.competitors.iter().find(|c| c.home_away == "home"),
+                comp.competitors.iter().find(|c| c.home_away == "away"),
+            ) else {
+                continue;
+            };
+            let status_kind = comp.status.as_ref().and_then(|s| s.kind.as_ref());
+            let state = status_kind.map(|k| k.state.as_str()).unwrap_or("");
+            let status = status_kind
+                .map(|k| k.short_detail.clone())
+                .unwrap_or_default();
+            out.push(RivalMatch {
+                rival_name: rival.clone(),
+                competition: competition.clone(),
+                is_live: state == "in",
+                status,
+                home_team: team_label(&home.team),
+                away_team: team_label(&away.team),
+                home_score: parse_score(home.score.as_ref()),
+                away_score: parse_score(away.score.as_ref()),
+            });
+            break;
+        }
+    }
+    Ok(out)
+}
+
 pub async fn fetch_matchday(
     client: &reqwest::Client,
     competitions: &[Competition],
     team_id: &str,
     team_name: &str,
+    rivals: &[String],
 ) -> MatchdayInfo {
-    let live_futs = competitions.iter().map(|comp| {
+    let scoreboard_futs = competitions.iter().map(|comp| {
         let url = scoreboard_url(comp);
         async move {
             let resp = client.get(&url).send().await.ok()?;
             let body = resp.error_for_status().ok()?.text().await.ok()?;
-            parse_live_match(comp, &body, team_id, team_name)
-                .ok()
-                .flatten()
+            Some((comp.clone(), body))
         }
     });
 
@@ -556,13 +632,24 @@ pub async fn fetch_matchday(
         parse_upcoming_schedule(comp, &body).unwrap_or_default()
     });
 
-    let (lives, completed_batches, upcoming_batches) = tokio::join!(
-        futures::future::join_all(live_futs),
+    let (scoreboards, completed_batches, upcoming_batches) = tokio::join!(
+        futures::future::join_all(scoreboard_futs),
         futures::future::join_all(completed_futs),
         futures::future::join_all(upcoming_futs),
     );
 
-    let live = lives.into_iter().flatten().next();
+    let boards: Vec<(Competition, String)> = scoreboards.into_iter().flatten().collect();
+    let live = boards
+        .iter()
+        .find_map(|(comp, body)| parse_live_match(comp, body, team_id, team_name).ok().flatten());
+
+    let mut seen_rivals = std::collections::HashSet::new();
+    let rival_matches: Vec<RivalMatch> = boards
+        .iter()
+        .flat_map(|(comp, body)| parse_rival_matches(comp, body, rivals).unwrap_or_default())
+        .filter(|rm| seen_rivals.insert(rm.rival_name.to_lowercase()))
+        .take(2)
+        .collect();
 
     let recent_form = completed_batches
         .into_iter()
@@ -619,6 +706,7 @@ pub async fn fetch_matchday(
         next_fixture,
         recent_form,
         lineups,
+        rival_matches,
     }
 }
 

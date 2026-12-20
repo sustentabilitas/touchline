@@ -131,6 +131,7 @@ export function loadConfig() {
           Array.isArray(parsed.competitions) && parsed.competitions.length
             ? parsed.competitions
             : [...DEFAULT_COMPETITIONS],
+        rivals: Array.isArray(parsed.rivals) ? parsed.rivals.slice(0, 2) : [],
         highlightKeywords: Array.isArray(parsed.highlightKeywords)
           ? parsed.highlightKeywords
           : [...DEFAULT_HIGHLIGHT_KEYWORDS],
@@ -144,6 +145,7 @@ export function loadConfig() {
     useDefaultFeeds: true,
     alertsEnabled: true,
     competitions: [...DEFAULT_COMPETITIONS],
+    rivals: [],
     highlightKeywords: [...DEFAULT_HIGHLIGHT_KEYWORDS],
     muteKeywords: [],
     customFeeds: [],
@@ -244,7 +246,7 @@ export async function fetchAllData(config, existingTables = {}) {
         }
       })
     ),
-    fetchMatchday(teamId, config.team, competitions),
+    fetchMatchday(teamId, config.team, competitions, config.rivals ?? []),
   ]);
 
   const articles = mergeAndSortArticles(batches);

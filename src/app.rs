@@ -303,6 +303,25 @@ impl App {
         self.tables.get(comp.slug())
     }
 
+    pub fn is_rival_team(&self, row: &crate::standings::TeamRow) -> bool {
+        self.config
+            .rivals
+            .iter()
+            .take(2)
+            .map(|r| r.trim().to_lowercase())
+            .filter(|r| !r.is_empty())
+            .any(|needle| {
+                let name = row.name.to_lowercase();
+                let short = row.short_name.to_lowercase();
+                let abbr = row.abbreviation.to_lowercase();
+                name == needle
+                    || short == needle
+                    || abbr == needle
+                    || name.contains(&needle)
+                    || (!short.is_empty() && needle.contains(&short))
+            })
+    }
+
     pub fn active_table(&self) -> Option<&CompetitionTable> {
         match &self.view {
             ViewMode::FullTable(comp) => self.tables.get(comp.slug()),

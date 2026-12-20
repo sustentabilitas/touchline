@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { parseFeedXml, mergeAndSortArticles, relativeAge, filterArticles, matchesKeywords } from "./rss.js";
 import { parseEspnStandings, findTeamIndex, contextRows } from "./data.js";
-import { parseLiveMatch, parseCompletedSchedule, parseLineups } from "./matchday.js";
+import { parseLiveMatch, parseCompletedSchedule, parseLineups, parseRivalMatches } from "./matchday.js";
 import { computeBadge, diffAlerts } from "./alerts.js";
 import { extractReadableParagraphs } from "./reader.js";
 
@@ -230,4 +230,24 @@ test("extracts readable article paragraphs and applies unread/source/keyword fil
   });
   assert.equal(filtered.length, 1);
   assert.equal(filtered[0].id, "1");
+});
+
+test("extracts rival matches from competition scoreboard", () => {
+  const board = {
+    events: [{
+      id: "900",
+      competitions: [{
+        status: { type: { state: "in", shortDetail: "64'" } },
+        competitors: [
+          { homeAway: "home", team: { displayName: "Liverpool", shortDisplayName: "Liverpool" }, score: "2" },
+          { homeAway: "away", team: { displayName: "Chelsea", shortDisplayName: "Chelsea" }, score: "0" },
+        ],
+      }],
+    }],
+  };
+  const rivals = parseRivalMatches("PL", board, ["Liverpool", "Man City"]);
+  assert.equal(rivals.length, 1);
+  assert.equal(rivals[0].isLive, true);
+  assert.equal(rivals[0].homeScore, 2);
+  assert.equal(rivals[0].status, "64'");
 });

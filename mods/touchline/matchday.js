@@ -180,7 +180,45 @@ export function formatKickoff(kickoffUnix) {
   }
 }
 
-export async function fetchMatchday(teamId, teamName, competitions = ["eng.1", "uefa.champions"]) {
+export function parseRivalMatches(comp, json, rivals = []) {
+  const out = [];
+  for (const rival of (rivals ?? []).slice(0, 2)) {
+    const q = String(rival ?? "").trim().toLowerCase();
+    if (!q) continue;
+    for (const ev of json?.events ?? []) {
+      const c = ev?.competitions?.[0];
+      const comps = c?.competitors ?? [];
+      const matched = comps.some((item) => {
+        const disp = String(item?.team?.displayName ?? "").toLowerCase();
+        const short = String(item?.team?.shortDisplayName ?? "").toLowerCase();
+        return disp === q || short === q || disp.includes(q) || (short && q.includes(short));
+      });
+      if (!matched) continue;
+      const home = comps.find((x) => x.homeAway === "home");
+      const away = comps.find((x) => x.homeAway === "away");
+      if (!home || !away) continue;
+      out.push({
+        rivalName: rival,
+        competition: comp,
+        isLive: c?.status?.type?.state === "in",
+        status: c?.status?.type?.shortDetail ?? "",
+        homeTeam: teamLabel(home.team),
+        awayTeam: teamLabel(away.team),
+        homeScore: parseScore(home.score),
+        awayScore: parseScore(away.score),
+      });
+      break;
+    }
+  }
+  return out;
+}
+
+export async function fetchMatchday(
+  teamId,
+  teamName,
+  competitions = ["eng.1", "uefa.champions"],
+  rivals = []
+) {
   const comps = competitions.length ? competitions : ["eng.1", "uefa.champions"];
   const safeJson = async (url) => {
     try {
@@ -192,11 +230,11 @@ export async function fetchMatchday(teamId, teamName, competitions = ["eng.1", "
     }
   };
 
-  const [lives, completedBatches, upcomingBatches] = await Promise.all([
+  const [scoreboards, completedBatches, upcomingBatches] = await Promise.all([
     Promise.all(
       comps.map(async (slug) => {
         const j = await safeJson(scoreboardUrl(slug));
-        return j ? parseLiveMatch(compTag(slug), j, teamId, teamName) : null;
+        return j ? [compTag(slug), j] : null;
       })
     ),
     Promise.all(
@@ -215,7 +253,22 @@ export async function fetchMatchday(teamId, teamName, competitions = ["eng.1", "
     ),
   ]);
 
-  const live = lives.find(Boolean) ?? null;
+  const validBoards = scoreboards.filter(Boolean);
+  const live =
+    validBoards
+      .map(([tag, j]) => parseLiveMatch(tag, j, teamId, teamName))
+      .find(Boolean) ?? null;
+
+  const seenRivals = new Set();
+  const rivalMatches = validBoards
+    .flatMap(([tag, j]) => parseRivalMatches(tag, j, rivals))
+    .filter((rm) => {
+      const k = rm.rivalName.toLowerCase();
+      if (seenRivals.has(k)) return false;
+      seenRivals.add(k);
+      return true;
+    })
+    .slice(0, 2);
   const recentForm = completedBatches
     .flat()
     .sort((a, b) => b.dateUnix - a.dateUnix)
@@ -245,5 +298,5 @@ export async function fetchMatchday(teamId, teamName, competitions = ["eng.1", "
     }
   }
 
-  return { live, nextFixture, recentForm, lineups };
+  return { live, nextFixture, recentForm, lineups, rivalMatches };
 }
