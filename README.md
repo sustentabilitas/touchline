@@ -106,6 +106,9 @@ use_default_feeds = true
 # Cups (live scores, fixtures, form & line-ups): eng.fa (FA Cup), eng.league_cup (Carabao Cup)
 competitions = ["eng.1", "uefa.champions", "eng.fa", "eng.league_cup"]
 
+# Optional: highlight up to 2 rival clubs in tables & matchday scoreboard
+rivals = ["Liverpool", "Manchester City"]
+
 # Highlight matching news items with ★ and hide muted keywords
 highlight_keywords = ["injury", "lineup", "transfer", "confirmed"]
 mute_keywords = []

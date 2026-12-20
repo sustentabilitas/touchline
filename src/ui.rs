@@ -152,7 +152,7 @@ fn draw_dashboard(frame: &mut Frame, app: &App, area: Rect, now_unix: i64) {
 
     for (idx, comp) in table_comps.iter().take(visible_count).enumerate() {
         let title = format!(" {} [{}] ", comp.title(), idx + 1);
-        draw_standings_card(frame, &title, app.table_for(comp), &app.config.team, cards[idx]);
+        draw_standings_card(frame, &title, app, app.table_for(comp), cards[idx]);
     }
 
     draw_news_panel(frame, app, rows[2], now_unix);
@@ -250,6 +250,33 @@ fn draw_matchday_banner(frame: &mut Frame, app: &App, area: Rect, now_unix: i64)
         }
     }
 
+    if !md.rival_matches.is_empty() {
+        spans.push(Span::raw(" | "));
+        spans.push(Span::styled(
+            "Rivals: ",
+            Style::default()
+                .fg(Color::Magenta)
+                .add_modifier(Modifier::BOLD),
+        ));
+        for (i, rm) in md.rival_matches.iter().enumerate() {
+            if i > 0 {
+                spans.push(Span::raw(" · "));
+            }
+            let txt = format!(
+                "{} {}-{} {} ({})",
+                rm.home_team, rm.home_score, rm.away_score, rm.away_team, rm.status
+            );
+            spans.push(Span::styled(
+                txt,
+                Style::default().fg(if rm.is_live {
+                    Color::Magenta
+                } else {
+                    Color::Gray
+                }),
+            ));
+        }
+    }
+
     frame.render_widget(Paragraph::new(Line::from(spans)), inner);
 }
 
@@ -338,10 +365,11 @@ fn draw_lineups(frame: &mut Frame, app: &App, area: Rect) {
 fn draw_standings_card(
     frame: &mut Frame,
     title: &str,
+    app: &App,
     table: Option<&CompetitionTable>,
-    team: &str,
     area: Rect,
 ) {
+    let team = app.config.team.as_str();
     let block = Block::default()
         .title(title)
         .borders(Borders::ALL)
@@ -408,7 +436,14 @@ fn draw_standings_card(
 
     // 5 context rows centered around the club
     for (row, is_club) in table.context_rows(team, 5) {
-        let marker = if is_club { ">" } else { " " };
+        let is_rival = !is_club && app.is_rival_team(row);
+        let marker = if is_club {
+            ">"
+        } else if is_rival {
+            "~"
+        } else {
+            " "
+        };
         let short = truncate(&row.short_name, team_width);
         let formatted = format!(
             "{marker} {:>3} {:<team_width$} {:>2} {:>+4} {:>3}",
@@ -418,6 +453,10 @@ fn draw_standings_card(
         let style = if is_club {
             Style::default()
                 .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD)
+        } else if is_rival {
+            Style::default()
+                .fg(Color::Magenta)
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default()
@@ -652,9 +691,10 @@ fn draw_full_table(frame: &mut Frame, app: &App, comp: &Competition, area: Rect)
         .enumerate()
         .map(|(idx, row)| {
             let is_club = club_idx == Some(idx);
+            let is_rival = !is_club && app.is_rival_team(row);
             let zone_color = rank_zone_color(comp, row.rank);
 
-            let rank_style = if is_club {
+            let rank_style = if is_club || is_rival {
                 Style::default()
                     .fg(zone_color)
                     .add_modifier(Modifier::BOLD)
@@ -665,6 +705,10 @@ fn draw_full_table(frame: &mut Frame, app: &App, comp: &Competition, area: Rect)
             let row_style = if is_club {
                 Style::default()
                     .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD)
+            } else if is_rival {
+                Style::default()
+                    .fg(Color::Magenta)
                     .add_modifier(Modifier::BOLD)
             } else {
                 Style::default()

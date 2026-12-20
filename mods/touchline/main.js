@@ -190,6 +190,17 @@ export default class Touchline extends View {
     this.applyBadge(computeBadge(this.cache?.matchday, this.cache?.articles, this.readIds));
   }
 
+  isRivalRow(row) {
+    return (this.config.rivals ?? []).slice(0, 2).some((r) => {
+      const q = String(r ?? "").trim().toLowerCase();
+      if (!q) return false;
+      const name = String(row?.name ?? "").toLowerCase();
+      const short = String(row?.shortName ?? "").toLowerCase();
+      const abbr = String(row?.abbr ?? "").toLowerCase();
+      return name === q || short === q || abbr === q || name.includes(q) || (short && q.includes(short));
+    });
+  }
+
   toggleAlerts(cx) {
     this.config = { ...this.config, alertsEnabled: this.config.alertsEnabled === false };
     saveConfig(this.config);
@@ -281,7 +292,9 @@ export default class Touchline extends View {
         ? this.config.team
         : mode === "comps"
           ? (this.config.competitions ?? DEFAULT_COMPETITIONS).join(", ")
-          : "";
+          : mode === "rivals"
+            ? (this.config.rivals ?? []).join(", ")
+            : "";
     this.inputValue = initial;
     this.input = InputState.new({ value: initial });
     if (initial) {
@@ -358,6 +371,18 @@ export default class Touchline extends View {
         this.config = { ...this.config, competitions: nextComps };
         saveConfig(this.config);
       }
+      this.closeInput(cx);
+      this.refresh(cx);
+      return;
+    }
+    if (mode === "rivals") {
+      const nextRivals = val
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 2);
+      this.config = { ...this.config, rivals: nextRivals };
+      saveConfig(this.config);
       this.closeInput(cx);
       this.refresh(cx);
       return;
@@ -506,6 +531,14 @@ export default class Touchline extends View {
       )
       .child(
         this.renderButton(
+          "tl-rivals-btn",
+          "Rivals",
+          t,
+          (_e, cx) => this.openInput("rivals", cx)
+        )
+      )
+      .child(
+        this.renderButton(
           "tl-comps-btn",
           "Comps",
           t,
@@ -570,7 +603,9 @@ export default class Touchline extends View {
         ? "Track club:"
         : this.mode === "comps"
           ? "Competitions (e.g. eng.1, uefa.champions, eng.fa, esp.1):"
-          : "Add RSS/Atom feed URL:";
+          : this.mode === "rivals"
+            ? "Rival clubs (up to 2, comma-separated, e.g. Liverpool, Man City):"
+            : "Add RSS/Atom feed URL:";
     return h_flex()
       .w_full()
       .px(14)
@@ -678,6 +713,7 @@ export default class Touchline extends View {
     if (rows.length > 0) {
       let list = v_flex().w_full().gap(2);
       for (const { row, isClub } of rows) {
+        const isRival = !isClub && this.isRivalRow(row);
         list = list.child(
           h_flex()
             .w_full()
@@ -687,6 +723,7 @@ export default class Touchline extends View {
             .items_center()
             .rounded(4)
             .when(isClub, (el) => el.bg(t.selected))
+            .when(isRival, (el) => el.bg(t.raised))
             .child(
               div()
                 .w(20)
@@ -700,9 +737,9 @@ export default class Touchline extends View {
                 .flex_1()
                 .min_w(0)
                 .text_size(11.5)
-                .text_color(t.foreground)
-                .when(isClub, (el) => el.font_semibold())
-                .child(truncate(row.shortName, 20))
+                .text_color(isRival ? t.working : t.foreground)
+                .when(isClub || isRival, (el) => el.font_semibold())
+                .child(isRival ? `~ ${truncate(row.shortName, 18)}` : truncate(row.shortName, 20))
             )
             .child(
               div()
@@ -1138,31 +1175,58 @@ export default class Touchline extends View {
         .text_color(m.result === "W" ? t.done : m.result === "D" ? t.working : t.blocked)
         .child(m.result);
 
-    return h_flex()
+    const rivalMatches = md?.rivalMatches ?? [];
+
+    return v_flex()
       .w_full()
       .px(10)
       .py(7)
-      .gap(10)
-      .items_center()
+      .gap(6)
       .rounded(8)
       .border_1()
       .border_color(isLive ? t.blocked : t.border)
       .bg(t.surface)
-      .child(infoEl)
-      .when(form.length > 0, (el) =>
+      .child(
+        h_flex()
+          .w_full()
+          .gap(10)
+          .items_center()
+          .child(infoEl)
+          .when(form.length > 0, (el) =>
+            el.child(
+              h_flex()
+                .gap(4)
+                .items_center()
+                .child(div().text_size(10.5).text_color(t.dim).child("Form:"))
+                .children(form.map(formPill))
+            )
+          )
+          .child(
+            this.renderButton("tl-lineups-btn", "Line-ups", t, (_e, cx) => {
+              this.view = "lineups";
+              cx.notify();
+            })
+          )
+      )
+      .when(rivalMatches.length > 0, (el) =>
         el.child(
           h_flex()
-            .gap(4)
+            .w_full()
+            .gap(10)
             .items_center()
-            .child(div().text_size(10.5).text_color(t.dim).child("Form:"))
-            .children(form.map(formPill))
+            .text_size(11)
+            .child(div().font_semibold().text_color(t.working).child("Rivals:"))
+            .children(
+              rivalMatches.map((rm, ri) =>
+                div()
+                  .id(`tl-rival-match-${ri}`)
+                  .text_color(rm.isLive ? t.working : t.muted)
+                  .child(
+                    `${rm.homeTeam} ${rm.homeScore}–${rm.awayScore} ${rm.awayTeam} (${rm.status})`
+                  )
+              )
+            )
         )
-      )
-      .child(
-        this.renderButton("tl-lineups-btn", "Line-ups", t, (_e, cx) => {
-          this.view = "lineups";
-          cx.notify();
-        })
       );
   }
 
@@ -1336,6 +1400,7 @@ export default class Touchline extends View {
     } else {
       rows.forEach((row, i) => {
         const isClub = i === clubIdx;
+        const isRival = !isClub && this.isRivalRow(row);
         body = body.child(
           h_flex()
             .id(`tl-row-${comp}-${row.rank}`)
@@ -1346,6 +1411,7 @@ export default class Touchline extends View {
             .items_center()
             .rounded(5)
             .when(isClub, (el) => el.bg(t.selected))
+            .when(isRival, (el) => el.bg(t.raised))
             .child(
               div()
                 .w(26)
@@ -1359,9 +1425,9 @@ export default class Touchline extends View {
                 .flex_1()
                 .min_w(0)
                 .text_size(12)
-                .text_color(t.foreground)
-                .when(isClub, (el) => el.font_semibold())
-                .child(row.name)
+                .text_color(isRival ? t.working : t.foreground)
+                .when(isClub || isRival, (el) => el.font_semibold())
+                .child(isRival ? `~ ${row.name}` : row.name)
             )
             .child(div().w(28).text_size(11.5).text_color(t.dim).child(String(row.played)))
             .child(div().w(28).text_size(11.5).text_color(t.dim).child(String(row.won)))

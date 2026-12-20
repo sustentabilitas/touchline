@@ -294,7 +294,7 @@ async fn run_status(compact: bool, live_only: bool) -> Result<()> {
                 .filter(|id| !id.is_empty())
         })
         .unwrap_or_default();
-    let matchday = fetch_matchday(&client, &comps, &team_id, &config.team).await;
+    let matchday = fetch_matchday(&client, &comps, &team_id, &config.team, &config.rivals).await;
     cache.matchday = Some(matchday.clone());
     if updated || !team_id.is_empty() {
         cache.last_updated_unix = Some(Utc::now().timestamp());
@@ -346,11 +346,12 @@ fn spawn_matchday(
     competitions: Vec<Competition>,
     team_id: String,
     team_name: String,
+    rivals: Vec<String>,
     tx: mpsc::UnboundedSender<BgMessage>,
     generation: u64,
 ) {
     tokio::spawn(async move {
-        let info = fetch_matchday(&client, &competitions, &team_id, &team_name).await;
+        let info = fetch_matchday(&client, &competitions, &team_id, &team_name, &rivals).await;
         let _ = tx.send(BgMessage {
             generation,
             event: BgEvent::Matchday(Box::new(info)),
@@ -428,7 +429,7 @@ fn spawn_refresh(
     }
 
     // 3. Matchday (live score, next fixture, recent form, line-ups across all configured competitions)
-    spawn_matchday(client, comps, team_id, config.team, tx, generation);
+    spawn_matchday(client, comps, team_id, config.team, config.rivals, tx, generation);
     spawned += 1;
 
     spawned
@@ -803,6 +804,7 @@ async fn run_event_loop(
                                     app.configured_competitions(),
                                     resolved_id,
                                     app.config.team.clone(),
+                                    app.config.rivals.clone(),
                                     bg_tx.clone(),
                                     generation,
                                 );
@@ -879,6 +881,7 @@ async fn run_event_loop(
                         app.configured_competitions(),
                         resolved_id,
                         app.config.team.clone(),
+                        app.config.rivals.clone(),
                         bg_tx.clone(),
                         generation,
                     );
