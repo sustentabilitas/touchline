@@ -93,10 +93,12 @@ pub struct App {
     pub team_picker_open: bool,
     pub team_query: String,
     pub team_picker_selected: usize,
+    pub dont_show_picker_again: bool,
 }
 
 impl App {
     pub fn new(config: Config, cache: AppStateCache, open_picker_on_start: bool) -> Self {
+        let dont_show_picker_again = !config.prompt_team_on_start;
         Self {
             config,
             tables: cache.tables,
@@ -121,6 +123,7 @@ impl App {
             team_picker_open: open_picker_on_start,
             team_query: String::new(),
             team_picker_selected: 0,
+            dont_show_picker_again,
         }
     }
 
@@ -514,6 +517,22 @@ impl App {
         }
     }
 
+    pub fn toggle_dont_show_picker_again(&mut self) {
+        self.dont_show_picker_again = !self.dont_show_picker_again;
+    }
+
+    pub fn cancel_team_picker(&mut self) -> Vec<AppAction> {
+        self.team_picker_open = false;
+        self.team_query.clear();
+        self.team_picker_selected = 0;
+        let next_prompt = !self.dont_show_picker_again;
+        if self.config.prompt_team_on_start != next_prompt || self.dont_show_picker_again {
+            self.config.prompt_team_on_start = next_prompt;
+            return vec![AppAction::SaveConfig];
+        }
+        Vec::new()
+    }
+
     pub fn confirm_team_picker(&mut self) -> Vec<AppAction> {
         let candidates = self.filtered_picker_teams();
         let chosen = if !candidates.is_empty() {
@@ -531,15 +550,17 @@ impl App {
         self.team_picker_open = false;
         self.team_query.clear();
         self.team_picker_selected = 0;
+        self.config.prompt_team_on_start = !self.dont_show_picker_again;
 
         if let Some(new_team) = chosen {
-            if new_team != self.config.team {
+            if !new_team.eq_ignore_ascii_case(&self.config.team) {
                 self.config.team = new_team;
+                self.news_selected = 0;
                 return vec![AppAction::SaveConfig, AppAction::Refresh];
             }
         }
 
-        Vec::new()
+        vec![AppAction::SaveConfig]
     }
 }
 
@@ -682,10 +703,17 @@ mod tests {
         assert_eq!(app.view, ViewMode::FullTable(Competition::premier_league()));
         assert_eq!(app.table_selected, 2);
 
-        // Re-confirming the same team produces no actions
+        // Re-confirming the same team still persists config (e.g. "don't show again" toggle) without refreshing
         app.team_picker_open = true;
         app.team_query = "Manchester City".to_string();
-        assert!(app.confirm_team_picker().is_empty());
+        assert_eq!(app.confirm_team_picker(), vec![AppAction::SaveConfig]);
+        assert!(!app.config.prompt_team_on_start);
+
+        // Toggling off "don't show again" persists prompt_team_on_start = true
+        app.team_picker_open = true;
+        app.toggle_dont_show_picker_again();
+        assert_eq!(app.cancel_team_picker(), vec![AppAction::SaveConfig]);
+        assert!(app.config.prompt_team_on_start);
 
         // Custom team query not in tables falls back to trimmed query
         app.team_picker_open = true;

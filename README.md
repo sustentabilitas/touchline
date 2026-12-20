@@ -65,6 +65,12 @@ key = "prefix+shift+t"
 type = "plugin_action"
 command = "sustentabilitas.touchline.quick"
 description = "open Touchline quick popup"
+
+[[keys.command]]
+key = "prefix+alt+t"
+type = "plugin_action"
+command = "sustentabilitas.touchline.choose-team"
+description = "open Touchline club picker"
 ```
 
 Run `herdr server reload-config`, then press your keybinding. You can also open panes directly at any time:

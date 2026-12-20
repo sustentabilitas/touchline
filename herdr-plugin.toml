@@ -22,6 +22,14 @@ width = "80%"
 height = "75%"
 command = ["target/release/touchline", "tui"]
 
+[[panes]]
+id = "choose-team"
+title = "Touchline — Choose Club"
+placement = "popup"
+width = "80%"
+height = "75%"
+command = ["target/release/touchline", "tui", "--pick-team"]
+
 [[actions]]
 id = "open"
 title = "Open Touchline dashboard"
@@ -33,6 +41,12 @@ id = "quick"
 title = "Quick-glance Touchline popup"
 contexts = ["workspace"]
 command = ["target/release/touchline", "quick"]
+
+[[actions]]
+id = "choose-team"
+title = "Choose Touchline club"
+contexts = ["workspace"]
+command = ["target/release/touchline", "choose-team"]
 
 [[actions]]
 id = "status"

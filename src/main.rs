@@ -39,11 +39,17 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Commands {
     /// Launch the interactive Touchline TUI
-    Tui,
+    Tui {
+        /// Open the Choose Club picker immediately on launch
+        #[arg(long)]
+        pick_team: bool,
+    },
     /// Open the Touchline dashboard pane inside Herdr
     Open,
     /// Open the quick-glance Touchline popup inside Herdr
     Quick,
+    /// Open Touchline directly on the Choose Club picker inside Herdr
+    ChooseTeam,
     /// Print club standings, live score/next fixture & unread news count
     Status {
         /// Compact one-liner for status bars and workspace chrome
@@ -75,10 +81,11 @@ struct BgMessage {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    match cli.command.unwrap_or(Commands::Tui) {
-        Commands::Tui => run_tui().await,
+    match cli.command.unwrap_or(Commands::Tui { pick_team: false }) {
+        Commands::Tui { pick_team } => run_tui(pick_team).await,
         Commands::Open => open_herdr_pane("dashboard"),
         Commands::Quick => open_herdr_pane("quick"),
+        Commands::ChooseTeam => open_herdr_pane("choose-team"),
         Commands::Status { compact, live } => run_status(compact, live).await,
     }
 }
@@ -497,10 +504,9 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Vec<AppAction> {
 
     if app.team_picker_open {
         return match key.code {
-            KeyCode::Esc => {
-                app.team_picker_open = false;
-                app.team_query.clear();
-                app.team_picker_selected = 0;
+            KeyCode::Esc => app.cancel_team_picker(),
+            KeyCode::Tab => {
+                app.toggle_dont_show_picker_again();
                 Vec::new()
             }
             KeyCode::Enter => app.confirm_team_picker(),
@@ -626,13 +632,14 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Vec<AppAction> {
     }
 }
 
-async fn run_tui() -> Result<()> {
+async fn run_tui(pick_team: bool) -> Result<()> {
     let paths = AppPaths::resolve();
     let (config, config_existed) = load_config(&paths.config_file())?;
     let cache = load_state(&paths.state_file());
     let client = build_http_client()?;
 
-    let mut app = App::new(config, cache, !config_existed);
+    let open_picker = pick_team || !config_existed || config.prompt_team_on_start;
+    let mut app = App::new(config, cache, open_picker);
 
     enable_raw_mode().context("failed to enable terminal raw mode")?;
     let mut stdout = io::stdout();

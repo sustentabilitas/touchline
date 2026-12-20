@@ -1039,7 +1039,11 @@ fn draw_team_picker(frame: &mut Frame, app: &App, area: Rect) {
 
     let sections = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(3), Constraint::Min(3)])
+        .constraints([
+            Constraint::Length(3),
+            Constraint::Min(3),
+            Constraint::Length(2),
+        ])
         .split(inner);
 
     let input_block = Block::default()
@@ -1067,35 +1071,58 @@ fn draw_team_picker(frame: &mut Frame, app: &App, area: Rect) {
             ))),
             sections[1],
         );
-        return;
+    } else {
+        let items: Vec<ListItem<'static>> = teams
+            .iter()
+            .map(|name| {
+                let style = if name.eq_ignore_ascii_case(&app.config.team) {
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                };
+                ListItem::new(Line::from(Span::styled(name.clone(), style)))
+            })
+            .collect();
+
+        let list = List::new(items)
+            .highlight_symbol("▸ ")
+            .highlight_style(
+                Style::default()
+                    .bg(Color::DarkGray)
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            );
+
+        let mut list_state = ListState::default();
+        list_state.select(Some(app.team_picker_selected.min(teams.len() - 1)));
+        frame.render_stateful_widget(list, sections[1], &mut list_state);
     }
 
-    let items: Vec<ListItem<'static>> = teams
-        .iter()
-        .map(|name| {
-            let style = if name.eq_ignore_ascii_case(&app.config.team) {
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default()
-            };
-            ListItem::new(Line::from(Span::styled(name.clone(), style)))
-        })
-        .collect();
-
-    let list = List::new(items)
-        .highlight_symbol("▸ ")
-        .highlight_style(
+    let check = if app.dont_show_picker_again { "[x]" } else { "[ ]" };
+    let toggle_bar = Paragraph::new(Line::from(vec![
+        Span::styled(
+            format!("{check} Don't show again on startup "),
             Style::default()
-                .bg(Color::DarkGray)
-                .fg(Color::White)
+                .fg(if app.dont_show_picker_again {
+                    Color::Green
+                } else {
+                    Color::Gray
+                })
                 .add_modifier(Modifier::BOLD),
-        );
-
-    let mut list_state = ListState::default();
-    list_state.select(Some(app.team_picker_selected.min(teams.len() - 1)));
-    frame.render_stateful_widget(list, sections[1], &mut list_state);
+        ),
+        Span::styled(
+            "([Tab] Toggle · [t] Open anytime)",
+            Style::default().fg(Color::DarkGray),
+        ),
+    ]))
+    .block(
+        Block::default()
+            .borders(Borders::TOP)
+            .border_style(Style::default().fg(Color::DarkGray)),
+    );
+    frame.render_widget(toggle_bar, sections[2]);
 }
 
 #[cfg(test)]
