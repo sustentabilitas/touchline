@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local, Utc};
 use serde::{Deserialize, Serialize};
@@ -125,6 +127,7 @@ pub struct RivalMatch {
 pub struct MatchdayInfo {
     pub live: Option<LiveMatch>,
     pub next_fixture: Option<UpcomingFixture>,
+    pub upcoming_by_comp: BTreeMap<String, Vec<UpcomingFixture>>,
     pub recent_form: Vec<CompletedMatch>,
     pub lineups: Option<MatchLineups>,
     pub rival_matches: Vec<RivalMatch>,
@@ -518,6 +521,56 @@ pub fn format_local_kickoff(kickoff_unix: i64) -> String {
         .unwrap_or_default()
 }
 
+pub fn upcoming_fixtures_by_comp(
+    batches: Vec<(String, Vec<UpcomingFixture>)>,
+    now_unix: i64,
+    per_comp_limit: usize,
+) -> BTreeMap<String, Vec<UpcomingFixture>> {
+    let mut grouped: BTreeMap<String, Vec<UpcomingFixture>> = BTreeMap::new();
+    for (slug, fixtures) in batches {
+        let mut valid: Vec<UpcomingFixture> = fixtures
+            .into_iter()
+            .filter(|f| f.kickoff_unix >= now_unix - 7_200)
+            .collect();
+        if valid.is_empty() {
+            continue;
+        }
+        grouped.entry(slug).or_default().append(&mut valid);
+    }
+    for fixtures in grouped.values_mut() {
+        fixtures.sort_by_key(|f| f.kickoff_unix);
+        fixtures.truncate(per_comp_limit);
+    }
+    grouped.retain(|_, fixtures| !fixtures.is_empty());
+    grouped
+}
+
+pub fn fixture_opponent_venue(
+    fixture: &UpcomingFixture,
+    team_terms: &[String],
+) -> (Option<&'static str>, String) {
+    let matches_team = |name: &str| {
+        let lower = name.trim().to_lowercase();
+        if lower.is_empty() {
+            return false;
+        }
+        team_terms.iter().any(|term| {
+            let needle = term.trim().to_lowercase();
+            !needle.is_empty()
+                && (lower == needle || lower.contains(&needle) || needle.contains(&lower))
+        })
+    };
+
+    let home_matches = matches_team(&fixture.home_team);
+    let away_matches = matches_team(&fixture.away_team);
+
+    match (home_matches, away_matches) {
+        (true, false) => (Some("H"), fixture.away_team.clone()),
+        (false, true) => (Some("A"), fixture.home_team.clone()),
+        _ => (None, format!("{} vs {}", fixture.home_team, fixture.away_team)),
+    }
+}
+
 pub fn parse_rival_matches(
     competition: &Competition,
     body: &str,
@@ -615,21 +668,24 @@ pub async fn fetch_matchday(
         parse_completed_schedule(comp, &body, team_id, team_name).unwrap_or_default()
     });
 
-    let upcoming_futs = competitions.iter().map(|comp| async move {
-        if team_id.is_empty() {
-            return Vec::new();
+    let upcoming_futs = competitions.iter().map(|comp| {
+        let slug = comp.slug().to_string();
+        async move {
+            if team_id.is_empty() {
+                return (slug, Vec::new());
+            }
+            let url = schedule_url(comp, team_id, true);
+            let Ok(resp) = client.get(&url).send().await else {
+                return (slug, Vec::new());
+            };
+            let Ok(ok) = resp.error_for_status() else {
+                return (slug, Vec::new());
+            };
+            let Ok(body) = ok.text().await else {
+                return (slug, Vec::new());
+            };
+            (slug, parse_upcoming_schedule(comp, &body).unwrap_or_default())
         }
-        let url = schedule_url(comp, team_id, true);
-        let Ok(resp) = client.get(&url).send().await else {
-            return Vec::new();
-        };
-        let Ok(ok) = resp.error_for_status() else {
-            return Vec::new();
-        };
-        let Ok(body) = ok.text().await else {
-            return Vec::new();
-        };
-        parse_upcoming_schedule(comp, &body).unwrap_or_default()
     });
 
     let (scoreboards, completed_batches, upcoming_batches) = tokio::join!(
@@ -661,14 +717,12 @@ pub async fn fetch_matchday(
         .collect::<Vec<_>>();
 
     let now = Utc::now().timestamp();
-    let next_fixture = upcoming_batches
-        .into_iter()
+    let upcoming_by_comp = upcoming_fixtures_by_comp(upcoming_batches, now, 3);
+    let next_fixture = upcoming_by_comp
+        .values()
         .flatten()
-        .filter(|f| f.kickoff_unix >= now - 7_200)
-        .collect::<Vec<_>>()
-        .tap_mut(|items| items.sort_by_key(|f| f.kickoff_unix))
-        .into_iter()
-        .next();
+        .min_by_key(|f| f.kickoff_unix)
+        .cloned();
 
     // Fetch line-ups: prefer live match, then upcoming fixture (if announced), else most recent completed match
     let mut lineup_candidates: Vec<(Competition, String, &'static str)> = Vec::new();
@@ -704,6 +758,7 @@ pub async fn fetch_matchday(
     MatchdayInfo {
         live,
         next_fixture,
+        upcoming_by_comp,
         recent_form,
         lineups,
         rival_matches,
@@ -790,5 +845,128 @@ mod tests {
         assert_eq!(lineups.teams[0].formation, "4-3-3");
         assert_eq!(lineups.teams[0].starters.len(), 1);
         assert_eq!(lineups.teams[0].substitutes.len(), 1);
+    }
+
+    #[test]
+    fn groups_upcoming_fixtures_by_comp_sorted_filtered_and_capped_at_three() {
+        let now = 1_700_000_000;
+        let mk = |id: &str, comp: Competition, kickoff_unix: i64| UpcomingFixture {
+            event_id: id.to_string(),
+            competition: comp,
+            kickoff_unix,
+            home_team: "Arsenal".to_string(),
+            away_team: format!("Opp {id}"),
+        };
+
+        let pl = Competition::premier_league();
+        let ucl = Competition::champions_league();
+        let fa = Competition::new("eng.fa");
+        let efl = Competition::new("eng.league_cup");
+
+        let batches = vec![
+            (
+                pl.slug().to_string(),
+                vec![
+                    mk("old", pl.clone(), now - 7_201),
+                    mk("f4", pl.clone(), now + 40_000),
+                    mk("f2", pl.clone(), now + 20_000),
+                    mk("f1", pl.clone(), now - 3_600),
+                    mk("f3", pl.clone(), now + 30_000),
+                ],
+            ),
+            (
+                ucl.slug().to_string(),
+                vec![
+                    mk("u2", ucl.clone(), now + 50_000),
+                    mk("u1", ucl.clone(), now + 10_000),
+                ],
+            ),
+            (
+                fa.slug().to_string(),
+                vec![mk("expired", fa.clone(), now - 10_000)],
+            ),
+            (efl.slug().to_string(), vec![]),
+        ];
+
+        let grouped = upcoming_fixtures_by_comp(batches, now, 3);
+
+        assert_eq!(grouped.len(), 2);
+        assert!(!grouped.contains_key("eng.fa"));
+        assert!(!grouped.contains_key("eng.league_cup"));
+
+        let pl_ids: Vec<&str> = grouped["eng.1"].iter().map(|f| f.event_id.as_str()).collect();
+        assert_eq!(pl_ids, vec!["f1", "f2", "f3"]);
+
+        let ucl_ids: Vec<&str> = grouped["uefa.champions"]
+            .iter()
+            .map(|f| f.event_id.as_str())
+            .collect();
+        assert_eq!(ucl_ids, vec!["u1", "u2"]);
+    }
+
+    #[test]
+    fn resolves_fixture_venue_and_opponent() {
+        let terms = vec!["Arsenal".to_string(), "ARS".to_string()];
+
+        let home_fixture = UpcomingFixture {
+            event_id: "1".into(),
+            competition: Competition::premier_league(),
+            kickoff_unix: 100,
+            home_team: "Arsenal FC".into(),
+            away_team: "Chelsea".into(),
+        };
+        assert_eq!(
+            fixture_opponent_venue(&home_fixture, &terms),
+            (Some("H"), "Chelsea".to_string())
+        );
+
+        let away_fixture = UpcomingFixture {
+            event_id: "2".into(),
+            competition: Competition::premier_league(),
+            kickoff_unix: 200,
+            home_team: "Liverpool".into(),
+            away_team: "arsenal".into(),
+        };
+        assert_eq!(
+            fixture_opponent_venue(&away_fixture, &terms),
+            (Some("A"), "Liverpool".to_string())
+        );
+
+        let neither_fixture = UpcomingFixture {
+            event_id: "3".into(),
+            competition: Competition::premier_league(),
+            kickoff_unix: 300,
+            home_team: "Chelsea".into(),
+            away_team: "Liverpool".into(),
+        };
+        assert_eq!(
+            fixture_opponent_venue(&neither_fixture, &terms),
+            (None, "Chelsea vs Liverpool".to_string())
+        );
+
+        let both_fixture = UpcomingFixture {
+            event_id: "4".into(),
+            competition: Competition::premier_league(),
+            kickoff_unix: 400,
+            home_team: "Arsenal".into(),
+            away_team: "Arsenal U21".into(),
+        };
+        assert_eq!(
+            fixture_opponent_venue(&both_fixture, &terms),
+            (None, "Arsenal vs Arsenal U21".to_string())
+        );
+    }
+
+    #[test]
+    fn matchday_info_deserializes_without_upcoming_by_comp() {
+        let legacy_json = r#"{
+            "live": null,
+            "next_fixture": null,
+            "recent_form": [],
+            "lineups": null,
+            "rival_matches": []
+        }"#;
+        let parsed: MatchdayInfo = serde_json::from_str(legacy_json).expect("legacy json");
+        assert!(parsed.upcoming_by_comp.is_empty());
     }
 }

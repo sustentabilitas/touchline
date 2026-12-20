@@ -27,7 +27,7 @@ import {
   DEFAULT_COMPETITIONS,
 } from "./data.js";
 import { relativeAge, filterArticles, matchesKeywords } from "./rss.js";
-import { formatCountdown, formatKickoff } from "./matchday.js";
+import { formatCountdown, formatKickoff, fixtureVenueAndOpponent } from "./matchday.js";
 import { computeBadge, diffAlerts } from "./alerts.js";
 import { fetchArticleExcerpt } from "./reader.js";
 
@@ -559,6 +559,18 @@ export default class Touchline extends View {
           this.view = "stats";
           cx.notify();
         })
+      )
+      .child(
+        this.renderButton(
+          "tl-fixtures-btn",
+          "Fixtures",
+          t,
+          (_e, cx) => {
+            this.view = "fixtures";
+            cx.notify();
+          },
+          this.view === "fixtures"
+        )
       )
       .child(
         this.renderButton("tl-feeds-mgr", "Feeds", t, (_e, cx) => {
@@ -1500,7 +1512,146 @@ export default class Touchline extends View {
       .child(this.renderNewsPanel(t));
   }
 
-  renderFullTable(comp, title, table, t) {
+  teamTerms() {
+    const terms = [];
+    if (this.config?.team) terms.push(this.config.team);
+    for (const table of Object.values(this.cache?.tables ?? {})) {
+      const idx = findTeamIndex(table, this.config.team);
+      if (idx !== -1) {
+        const row = table.rows[idx];
+        if (row?.shortName) terms.push(row.shortName);
+        if (row?.name) terms.push(row.name);
+      }
+    }
+    return terms;
+  }
+
+  renderFixtureList(idPrefix, fixtures, t) {
+    const list = (fixtures ?? []).slice(0, 3);
+    if (list.length === 0) {
+      return [
+        div()
+          .text_size(11.5)
+          .text_color(t.dim)
+          .child("No upcoming fixtures scheduled"),
+      ];
+    }
+    const terms = this.teamTerms();
+    return list.map((f, idx) => {
+      const { venue, opponent } = fixtureVenueAndOpponent(f, this.config.team, terms);
+      const when = formatKickoff(f.kickoffUnix);
+      const cd = formatCountdown(f.kickoffUnix);
+      return h_flex()
+        .id(`${idPrefix}-${idx}`)
+        .w_full()
+        .gap(8)
+        .py(3)
+        .items_center()
+        .when(Boolean(venue), (el) =>
+          el.child(
+            div()
+              .w(28)
+              .text_size(11)
+              .font_semibold()
+              .text_color(venue === "H" ? t.done : t.accent)
+              .child(`(${venue})`)
+          )
+        )
+        .child(
+          div()
+            .flex_1()
+            .min_w(0)
+            .text_size(12)
+            .font_medium()
+            .text_color(t.foreground)
+            .child(opponent)
+        )
+        .child(div().text_size(11).text_color(t.dim).child(when))
+        .child(div().text_size(11).font_semibold().text_color(t.accent).child(`(${cd})`));
+    });
+  }
+
+  renderFixturesView(t) {
+    const comps =
+      this.config.competitions?.length > 0
+        ? this.config.competitions
+        : DEFAULT_COMPETITIONS;
+    const byComp = this.cache?.matchday?.upcomingByComp ?? {};
+
+    return v_flex()
+      .flex_1()
+      .min_h(0)
+      .w_full()
+      .p(12)
+      .gap(8)
+      .child(
+        h_flex()
+          .w_full()
+          .gap(10)
+          .items_center()
+          .child(
+            this.renderButton("tl-back-fixtures", "← Back to Dashboard", t, (_e, cx) => {
+              this.view = "dashboard";
+              cx.notify();
+            })
+          )
+          .child(
+            div()
+              .flex_1()
+              .text_size(13)
+              .font_semibold()
+              .text_color(t.foreground)
+              .child(`${this.config.team} · Upcoming Fixtures`)
+          )
+      )
+      .child(
+        v_flex()
+          .id("tl-fixtures-scroll")
+          .flex_1()
+          .min_h(0)
+          .w_full()
+          .overflow_y_scrollbar()
+          .track_scroll(this.scroll)
+          .gap(8)
+          .children(
+            comps.map((slug) => {
+              const meta = competitionMeta(slug);
+              const fixtures = byComp[slug] ?? [];
+              const countLabel =
+                fixtures.length > 0 ? `Next ${Math.min(3, fixtures.length)}` : "None";
+              return v_flex()
+                .id(`tl-fix-comp-${slug}`)
+                .w_full()
+                .p(10)
+                .gap(4)
+                .rounded(8)
+                .border_1()
+                .border_color(t.border)
+                .bg(t.surface)
+                .child(
+                  h_flex()
+                    .w_full()
+                    .justify_between()
+                    .items_center()
+                    .pb(4)
+                    .border_b_1()
+                    .border_color(t.border)
+                    .child(
+                      div()
+                        .text_size(12.5)
+                        .font_semibold()
+                        .text_color(t.foreground)
+                        .child(`${meta.title} [${meta.tag}]`)
+                    )
+                    .child(div().text_size(11).text_color(t.dim).child(countLabel))
+                )
+                .children(this.renderFixtureList(`tl-fix-${slug}`, fixtures, t));
+            })
+          )
+      );
+  }
+
+  renderFullTable(slug, comp, title, table, t) {
     const rows = table?.rows ?? [];
     const clubIdx = findTeamIndex(table, this.config.team);
     const legend =
@@ -1610,6 +1761,32 @@ export default class Touchline extends View {
       )
       .child(
         v_flex()
+          .id(`tl-tbl-fix-card-${slug}`)
+          .w_full()
+          .px(10)
+          .py(7)
+          .gap(3)
+          .rounded(8)
+          .border_1()
+          .border_color(t.border)
+          .bg(t.surface)
+          .child(
+            div()
+              .text_size(10.5)
+              .font_semibold()
+              .text_color(t.dim)
+              .child(`NEXT 3 FIXTURES · ${comp}`)
+          )
+          .children(
+            this.renderFixtureList(
+              `tl-tbl-fix-${slug}`,
+              this.cache?.matchday?.upcomingByComp?.[slug] ?? [],
+              t
+            )
+          )
+      )
+      .child(
+        v_flex()
           .flex_1()
           .min_h(0)
           .w_full()
@@ -1668,12 +1845,20 @@ export default class Touchline extends View {
       const slug = this.view.slice("table:".length);
       const meta = competitionMeta(slug);
       root = root.child(
-        this.renderFullTable(meta.tag, `${meta.title} Standings`, this.cache?.tables?.[slug], t)
+        this.renderFullTable(
+          slug,
+          meta.tag,
+          `${meta.title} Standings`,
+          this.cache?.tables?.[slug],
+          t
+        )
       );
     } else if (this.view === "lineups") {
       root = root.child(this.renderLineupsView(t));
     } else if (this.view === "stats") {
       root = root.child(this.renderStatsView(t));
+    } else if (this.view === "fixtures") {
+      root = root.child(this.renderFixturesView(t));
     } else if (this.view === "reader") {
       root = root.child(this.renderReaderView(t));
     } else if (this.view === "feeds") {

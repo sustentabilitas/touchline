@@ -24,6 +24,7 @@ These are the main keys in the **Herdr TUI** dashboard:
 | Key | Does |
 | --- | --- |
 | `1`–`9` | Expand the full standings table for any configured league competition |
+| `v` | Open **Upcoming Fixtures** (next 3 fixtures per configured league/cup) |
 | `3` / `x` | Open **Club Stats Drawer** (top scorers, top assisters & upcoming opponent head-to-head) |
 | `l` | Open side-by-side **Line-ups** (Starting XI, formation & substitutes) |
 | `Esc` / `0` | Return to the unified dashboard |
